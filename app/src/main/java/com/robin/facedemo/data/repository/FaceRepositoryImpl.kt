@@ -9,9 +9,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class FaceRepositoryImpl(private val context: Context) : FaceRepository {
-
-    private val storage by lazy { FaceStorage(context) }
+class FaceRepositoryImpl(
+    private val context: Context,
+    private val storage: FaceStorage = FaceStorage(context)
+) : FaceRepository {
 
     override suspend fun getAllFaces(): List<Face> = withContext(Dispatchers.IO) {
         val files = storage.listFaceImageFiles()

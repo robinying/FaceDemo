@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *   - 1_xxx.png   (灰度 200x200)
  *   - 2_xxx.png
  */
-class FaceStorage(private val context: Context) {
+open class FaceStorage(private val context: Context) {
     private val facesDir: File = File(context.filesDir, "faces")
     private val indexFile: File = File(facesDir, "index.csv")
     private val nextLabel = AtomicInteger(1)
