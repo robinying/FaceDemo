@@ -123,8 +123,11 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
 
-    // Standard OpenCV (non-contrib) for real-time camera preview & artistic filters
-    implementation(libs.opencv)
+    // CameraX for real-time camera preview & frame analysis (replaces OpenCV)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     testImplementation(libs.junit)
     testImplementation(libs.mockito.core)

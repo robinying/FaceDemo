@@ -9,7 +9,7 @@ appcompat = "1.7.0"
 material = "1.12.0"
 activity = "1.9.3"
 constraintlayout = "2.1.4"
-opencv = "3.4.13"
+camerax = "1.4.1"
 lifecycle = "2.8.7"
 mockito = "5.10.0"
 mockitoKotlin = "5.2.1"
@@ -60,7 +60,11 @@ mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", ve
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }
 
-opencv = { group = "com.quickbirdstudios", name = "opencv", version.ref = "opencv" }
+# CameraX (replaces OpenCV)
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

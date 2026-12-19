@@ -70,8 +70,8 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompareScreen(
-    modifier: Modifier = Modifier,
-    viewModel: CompareViewModel = viewModel()
+    viewModel: CompareViewModel,
+    modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 

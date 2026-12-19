@@ -20,10 +20,6 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
-# --- OpenCV Rules ---
--keep class org.opencv.** { *; }
--keep interface org.opencv.** { *; }
-
 # --- ONNX Runtime ---
 -keep class ai.onnxruntime.** { *; }
 -keep interface ai.onnxruntime.** { *; }

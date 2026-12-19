@@ -73,8 +73,8 @@ import java.io.File
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FaceLibraryScreen(
-    modifier: Modifier = Modifier,
-    viewModel: FaceListViewModel = viewModel()
+    viewModel: FaceListViewModel,
+    modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -84,14 +84,9 @@ fun FaceLibraryScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) viewModel.importFromUri(uri) }
 
-    LaunchedEffect(Unit) {
-        viewModel.loadFaces()
-    }
-
-    LaunchedEffect(state.snackbarMessage) {
-        state.snackbarMessage?.let { msg ->
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { msg ->
             snackbarHostState.showSnackbar(msg)
-            viewModel.consumeSnackbar()
         }
     }
 

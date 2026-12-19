@@ -15,8 +15,8 @@
   - `< 50%`：疑似不同人
 
 ### 2. 相机实时录入与免训练 1:N 识别
-- 告别传统 LBPH 手动训练流程：录入即落盘 `112×112` 对齐图 + `512×4 = 2048B` 二进制特征向量（`.vec`），录入后立即用于 1:N 检索。
-- 内置 5 种实时相机艺术滤镜：**原图 / 赛璐璐卡通 / 素描 / 油画 / 复古**（卡通滤镜采用 0.5× 降采样 + 3 次迭代双边滤波 + LUT 色阶量化 + HSV 饱和度增强 + 柔化深炭描边）。
+- 告别传统 LBPH 手动训练流程：录入即落盘 `112×112` 对齐图 + `512×4 = 2048B` 二进制特征向量（`.vec`），录入后立即用于 1:N 检索；基于 `StateFlow` 响应式缓存，录入后人脸库页毫秒级自动同步。
+- 基于 **CameraX 1.4.1** 实现全屏无黑边沉浸预览与前后摄像头一键切换，内置纯 Kotlin 实时滤镜引擎（零 OpenCV 依赖）：**原图 / 赛璐璐卡通 / 素描 / 油画 / 复古**。
 
 ### 3. 本地人脸库管理
 - 2 列 Material 3 卡片网格（Coil 异步加载，无主线程解码卡顿），标注 `512D` 特征状态。
@@ -24,8 +24,9 @@
 
 ### 4. 现代 Android 工程化特性
 - **Jetpack Compose + Material 3**：单 Activity（`MainActivity`）+ 底部三 Tab 导航 + 浅色/深色模式 + Edge-to-Edge 沉浸式状态栏 + 定制 Adaptive Icon（含 Android 13+ Monochrome 单色主题图标）。
-- **16 KB 页面大小全面兼容**：全部 5 个 `arm64-v8a` 原生 `.so` 库均通过 ELF `PT_LOAD` 16 KB 对齐校验。
-- **轻量化包体**：FP16 权重量化模型（6.51 MB，与 FP32 最大余弦距离误差 `< 0.00002`）+ `.so` 压缩 + R8 混淆资源裁剪，Release APK 仅 **~33 MB**。
+- **16 KB 页面大小全面兼容**：全部 6 个 `arm64-v8a` 原生 `.so` 库均通过 ELF `PT_LOAD` 16 KB 对齐校验。
+- **极致轻量化包体**：全面移除 OpenCV + FP16 权重量化模型（6.51 MB，与 FP32 最大余弦距离误差 `< 0.00002`）+ `.so` 压缩 + R8 混淆资源裁剪，Release APK 仅 **~26.2 MB**。
+- **高可测试架构**：`AppContainer` 轻量依赖注入 + 纯 `ViewModel` 构造函数注入 + 应用启动后台静默预热 ONNX 会话，消除首次比对冷启动等待。
 
 ---
 
@@ -47,7 +48,7 @@ flowchart LR
 | 人脸检测与关键点 | Google ML Kit Face Detection (`16.1.7`, bundled 离线版) |
 | 人脸对齐 | 纯 Kotlin 4 自由度 2D 相似变换（Umeyama 闭式解）+ 缺省外扩 15% 兜底 |
 | 特征提取 | ONNX Runtime Android (`1.24.3`) + InsightFace `w600k_mbf.onnx`（FP16 权重，512 维） |
-| 实时相机与滤镜 | OpenCV (`3.4.13` 标准版) + `PortraitCameraView` |
+| 实时相机与滤镜 | CameraX (`1.4.1`, `PreviewView` + `ImageAnalysis`) + 纯 Kotlin `CameraFilterProcessor`（零 OpenCV 依赖） |
 | 系统兼容 | `minSdk = 28` / `targetSdk = 36` / `arm64-v8a` / **16 KB Page Size Ready** |
 
 ---
@@ -58,7 +59,8 @@ flowchart LR
 app/src/main/
 ├── assets/models/w600k_mbf.onnx            # ArcFace MobileFaceNet FP16 模型 (~6.5MB)
 └── java/com/robin/facedemo/
-    ├── FaceDemoApplication.kt              # 引擎、服务与仓库应用级单例
+    ├── FaceDemoApplication.kt              # 应用入口 & 后台 ONNX 模型静默预热
+    ├── di/AppContainer.kt                  # 轻量依赖注入容器与 ViewModelFactory
     ├── engine/                             # 端侧推理引擎层
     │   ├── FaceEngine.kt
     │   ├── ImageDecoder.kt                 # Android ImageDecoder + BitmapFactory 回退
@@ -79,9 +81,8 @@ app/src/main/
         ├── theme/                          # Color / Type / Theme (含语义色板)
         ├── components/                     # SimilarityGauge / ConclusionBadge / WarningBanner
         ├── compare/                        # 1对1 / 1对多照片比对页面与 ViewModel
-        ├── scan/                           # 相机实时录入、免训练识别与艺术滤镜
-        ├── list/                           # 本地人脸库网格与相册导入
-        └── widget/PortraitCameraView.kt
+        ├── scan/                           # CameraX 实时录入、前后摄切换与纯 Kotlin 滤镜
+        └── list/                           # 本地人脸库网格与相册导入
 ```
 
 ---

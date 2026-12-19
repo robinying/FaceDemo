@@ -7,6 +7,7 @@ import java.io.Closeable
 import java.io.File
 
 interface FaceEngine : Closeable {
+    suspend fun warmup() {}
     suspend fun extractFromUri(uri: Uri, returnAlignedBitmap: Boolean = false): FaceExtractionResult
     suspend fun extractFromFile(file: File, returnAlignedBitmap: Boolean = false): FaceExtractionResult
     suspend fun extractFromBitmap(bitmap: Bitmap, returnAlignedBitmap: Boolean = false): FaceExtractionResult

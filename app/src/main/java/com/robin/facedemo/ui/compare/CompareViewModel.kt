@@ -1,13 +1,12 @@
 package com.robin.facedemo.ui.compare
 
-import android.app.Application
 import android.net.Uri
-import android.provider.OpenableColumns
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.robin.facedemo.FaceDemoApplication
+import com.robin.facedemo.di.UriDisplayNameResolver
 import com.robin.facedemo.domain.model.BatchCompareResult
 import com.robin.facedemo.domain.model.CompareResult
+import com.robin.facedemo.domain.service.FaceCompareService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,10 +35,10 @@ data class CompareUiState(
     val batchError: String? = null
 )
 
-class CompareViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val app = application as FaceDemoApplication
-    private val compareService = app.faceCompareService
+class CompareViewModel(
+    private val compareService: FaceCompareService,
+    private val displayNameResolver: UriDisplayNameResolver
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CompareUiState())
     val uiState: StateFlow<CompareUiState> = _uiState.asStateFlow()
@@ -111,7 +110,7 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
             }
             try {
                 val namedTargets = targets.mapIndexed { idx, uri ->
-                    uri to (queryDisplayName(uri) ?: "照片 ${idx + 1}")
+                    uri to (displayNameResolver.resolve(uri) ?: "照片 ${idx + 1}")
                 }
                 val result = compareService.compareBatch(
                     sourceUri = src,
@@ -142,19 +141,5 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
 
     fun cancelBatch() {
         batchJob?.cancel()
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        return try {
-            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) cursor.getString(idx) else null
-                    } else null
-                }
-        } catch (_: Exception) {
-            null
-        }
     }
 }

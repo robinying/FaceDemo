@@ -1,15 +1,18 @@
 package com.robin.facedemo.ui.list
 
-import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.robin.facedemo.FaceDemoApplication
 import com.robin.facedemo.domain.model.Face
+import com.robin.facedemo.domain.repository.FaceRepository
+import com.robin.facedemo.engine.FaceEngine
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -24,46 +27,52 @@ data class FaceLibraryUiState(
     val isLoading: Boolean = false,
     val isImporting: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
-    val pendingImport: PendingFaceImport? = null,
-    val snackbarMessage: String? = null
+    val pendingImport: PendingFaceImport? = null
 ) {
     val isSelectionMode: Boolean get() = selectedIds.isNotEmpty()
 }
 
-class FaceListViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val app = application as FaceDemoApplication
-    private val repository = app.faceRepository
-    private val faceEngine = app.faceEngine
+class FaceListViewModel(
+    private val repository: FaceRepository,
+    private val faceEngine: FaceEngine
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(FaceLibraryUiState())
     val uiState: StateFlow<FaceLibraryUiState> = _uiState.asStateFlow()
 
+    private val _events = Channel<String>(Channel.BUFFERED)
+    val events: Flow<String> = _events.receiveAsFlow()
+
     init {
+        viewModelScope.launch {
+            repository.facesFlow.collect { faces ->
+                val validIds = faces.map { it.id }.toSet()
+                _uiState.update { state ->
+                    state.copy(
+                        faces = faces,
+                        isLoading = false,
+                        selectedIds = state.selectedIds.intersect(validIds)
+                    )
+                }
+            }
+        }
         loadFaces()
     }
 
     fun loadFaces() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            if (_uiState.value.faces.isEmpty()) {
+                _uiState.update { it.copy(isLoading = true) }
+            }
             try {
                 val migrated = repository.ensureEmbeddingsMigrated(faceEngine)
-                val faces = repository.getAllFaces()
-                _uiState.update {
-                    it.copy(
-                        faces = faces,
-                        isLoading = false,
-                        selectedIds = it.selectedIds.intersect(faces.map { f -> f.id }.toSet()),
-                        snackbarMessage = if (migrated > 0) "已为 $migrated 条旧样本自动补算特征向量" else it.snackbarMessage
-                    )
+                if (migrated > 0) {
+                    _events.trySend("已为 $migrated 条旧样本自动补算特征向量")
                 }
+                repository.getAllFaces()
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        snackbarMessage = "加载人脸库失败: ${e.message}"
-                    )
-                }
+                _uiState.update { it.copy(isLoading = false) }
+                _events.trySend("加载人脸库失败: ${e.message}")
             }
         }
     }
@@ -87,17 +96,12 @@ class FaceListViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                 } else {
-                    _uiState.update {
-                        it.copy(isImporting = false, snackbarMessage = "未能提取人脸图像")
-                    }
+                    _uiState.update { it.copy(isImporting = false) }
+                    _events.trySend("未能提取人脸图像")
                 }
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isImporting = false,
-                        snackbarMessage = e.message ?: "未检测到人脸或无法读取图片"
-                    )
-                }
+                _uiState.update { it.copy(isImporting = false) }
+                _events.trySend(e.message ?: "未检测到人脸或无法读取图片")
             }
         }
     }
@@ -106,17 +110,17 @@ class FaceListViewModel(application: Application) : AndroidViewModel(application
         val pending = _uiState.value.pendingImport ?: return
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(snackbarMessage = "请输入姓名") }
+            _events.trySend("请输入姓名")
             return
         }
         viewModelScope.launch {
             try {
                 repository.addFace(pending.alignedBitmap, trimmed, pending.embedding)
                 pending.alignedBitmap.recycle()
-                _uiState.update { it.copy(pendingImport = null, snackbarMessage = "已保存：$trimmed") }
-                loadFaces()
+                _uiState.update { it.copy(pendingImport = null) }
+                _events.trySend("已保存：$trimmed")
             } catch (e: Exception) {
-                _uiState.update { it.copy(snackbarMessage = "保存失败: ${e.message}") }
+                _events.trySend("保存失败: ${e.message}")
             }
         }
     }
@@ -149,20 +153,11 @@ class FaceListViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 repository.deleteFaces(toDelete)
-                _uiState.update {
-                    it.copy(
-                        selectedIds = emptySet(),
-                        snackbarMessage = "已删除 ${toDelete.size} 条人脸数据"
-                    )
-                }
-                loadFaces()
+                _uiState.update { it.copy(selectedIds = emptySet()) }
+                _events.trySend("已删除 ${toDelete.size} 条人脸数据")
             } catch (e: Exception) {
-                _uiState.update { it.copy(snackbarMessage = "删除失败: ${e.message}") }
+                _events.trySend("删除失败: ${e.message}")
             }
         }
-    }
-
-    fun consumeSnackbar() {
-        _uiState.update { it.copy(snackbarMessage = null) }
     }
 }

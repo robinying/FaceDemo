@@ -99,6 +99,15 @@ class OnnxInsightFaceEngine(
         return outFile
     }
 
+    override suspend fun warmup() = withContext(Dispatchers.IO) {
+        try {
+            getOrCreateSession()
+        } catch (e: Exception) {
+            Log.w(TAG, "Background ONNX warmup skipped: ${e.message}")
+        }
+        Unit
+    }
+
     override suspend fun extractFromUri(
         uri: Uri,
         returnAlignedBitmap: Boolean

@@ -14,14 +14,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.robin.facedemo.FaceDemoApplication
 import com.robin.facedemo.ui.compare.CompareScreen
+import com.robin.facedemo.ui.compare.CompareViewModel
 import com.robin.facedemo.ui.list.FaceLibraryScreen
+import com.robin.facedemo.ui.list.FaceListViewModel
+import com.robin.facedemo.ui.scan.FaceScanViewModel
 import com.robin.facedemo.ui.scan.ScanScreen
 
 enum class TopLevelDestination(
@@ -39,6 +45,7 @@ fun FaceDemoApp() {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val factory = (LocalContext.current.applicationContext as FaceDemoApplication).container.viewModelFactory
 
     Scaffold(
         bottomBar = {
@@ -69,13 +76,16 @@ fun FaceDemoApp() {
             modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding())
         ) {
             composable(TopLevelDestination.COMPARE.route) {
-                CompareScreen()
+                val vm: CompareViewModel = viewModel(factory = factory)
+                CompareScreen(viewModel = vm)
             }
             composable(TopLevelDestination.SCAN.route) {
-                ScanScreen()
+                val vm: FaceScanViewModel = viewModel(factory = factory)
+                ScanScreen(viewModel = vm)
             }
             composable(TopLevelDestination.LIBRARY.route) {
-                FaceLibraryScreen()
+                val vm: FaceListViewModel = viewModel(factory = factory)
+                FaceLibraryScreen(viewModel = vm)
             }
         }
     }
