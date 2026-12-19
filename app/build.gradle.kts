@@ -12,14 +12,40 @@ android {
         applicationId = "com.robin.facedemo"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 20000
+        versionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // 只打 arm64-v8a ABI，减少包体并避免非 arm64 so 冲突
         ndk {
             abiFilters += "arm64-v8a"
+        }
+    }
+
+    val keystoreFilePath = System.getenv("KEYSTORE_FILE")
+        ?: (project.findProperty("keystoreFile") as? String)
+    val keystorePasswordValue = System.getenv("KEYSTORE_PASSWORD")
+        ?: (project.findProperty("keystorePassword") as? String)
+    val keyAliasValue = System.getenv("KEY_ALIAS")
+        ?: (project.findProperty("keyAlias") as? String)
+    val keyPasswordValue = System.getenv("KEY_PASSWORD")
+        ?: (project.findProperty("keyPassword") as? String)
+
+    signingConfigs {
+        if (!keystoreFilePath.isNullOrBlank() &&
+            !keystorePasswordValue.isNullOrBlank() &&
+            !keyAliasValue.isNullOrBlank() &&
+            !keyPasswordValue.isNullOrBlank()
+        ) {
+            create("release") {
+                storeFile = file(keystoreFilePath)
+                storePassword = keystorePasswordValue
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+                enableV1Signing = true
+                enableV2Signing = true
+            }
         }
     }
 
@@ -55,6 +81,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
