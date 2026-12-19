@@ -4,72 +4,70 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    
-    <!-- Face Outline (Stylized) -->
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="3"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M38,54 C38,40 45,34 54,34 C63,34 70,40 70,54 C70,68 63,74 54,74 C45,74 38,68 38,54 Z"
-        android:fillColor="#00000000" />
-        
-    <!-- Eyes (Slightly larger and expressive) -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M46,50 A2,2 0 1,1 46,54 A2,2 0 1,1 46,50" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M62,50 A2,2 0 1,1 62,54 A2,2 0 1,1 62,50" />
-        
-    <!-- Smile (Curved line) -->
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="2.5"
-        android:strokeLineCap="round"
-        android:pathData="M48,64 Q54,68 60,64"
-        android:fillColor="#00000000" />
 
-    <!-- Scan Corners (Modern Viewfinder) -->
-    <!-- Top Left -->
+    <!-- Subtle filled face interior -->
     <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M30,42 L30,30 L42,30"
-        android:fillColor="#00000000" />
-    <!-- Top Right -->
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M78,42 L78,30 L66,30"
-        android:fillColor="#00000000" />
-    <!-- Bottom Left -->
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M30,66 L30,78 L42,78"
-        android:fillColor="#00000000" />
-    <!-- Bottom Right -->
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M78,66 L78,78 L66,78"
-        android:fillColor="#00000000" />
-        
-    <!-- Scan Line (Horizontal, indicating scanning) -->
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.5"
-        android:strokeAlpha="0.6"
-        android:pathData="M26,54 L82,54"
-        android:fillColor="#00000000" />
+        android:fillColor="#261E3A8A"
+        android:pathData="M54,32C44.5,32 39,38.5 39,49.5C37.2,50.1 36.2,51.8 36.4,54.2C36.6,56.6 37.8,58.2 39.4,58.7C41,68.2 46.5,75.5 54,75.5C61.5,75.5 67,68.2 68.6,58.7C70.2,58.2 71.4,56.6 71.6,54.2C71.8,51.8 70.8,50.1 69,49.5C69,38.5 63.5,32 54,32Z" />
 
+    <!-- Four rounded corner viewfinder brackets -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,40L29,34C29,31.2 31.2,29 34,29L40,29"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,29L74,29C76.8,29 79,31.2 79,34L79,40"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,68L29,74C29,76.8 31.2,79 34,79L40,79"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,79L74,79C76.8,79 79,76.8 79,74L79,68"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+
+    <!-- Minimalist symmetrical face outline -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,32C44.5,32 39,38.5 39,49.5C37.2,50.1 36.2,51.8 36.4,54.2C36.6,56.6 37.8,58.2 39.4,58.7C41,68.2 46.5,75.5 54,75.5C61.5,75.5 67,68.2 68.6,58.7C70.2,58.2 71.4,56.6 71.6,54.2C71.8,51.8 70.8,50.1 69,49.5C69,38.5 63.5,32 54,32Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+
+    <!-- 5 ArcFace glowing cyan landmark dots -->
+    <!-- Left eye -->
+    <path
+        android:fillColor="#FF67E8F9"
+        android:pathData="M47,51.5m-2.3,0a2.3,2.3 0,1 1,4.6 0a2.3,2.3 0,1 1,-4.6 0" />
+    <!-- Right eye -->
+    <path
+        android:fillColor="#FF67E8F9"
+        android:pathData="M61,51.5m-2.3,0a2.3,2.3 0,1 1,4.6 0a2.3,2.3 0,1 1,-4.6 0" />
+    <!-- Nose tip -->
+    <path
+        android:fillColor="#FF67E8F9"
+        android:pathData="M54,58.2m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0" />
+    <!-- Left mouth corner -->
+    <path
+        android:fillColor="#FF67E8F9"
+        android:pathData="M48.4,64.8m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0" />
+    <!-- Right mouth corner -->
+    <path
+        android:fillColor="#FF67E8F9"
+        android:pathData="M59.6,64.8m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0" />
 </vector>

@@ -2,21 +2,20 @@ package com.robin.facedemo.data.local
 
 import android.content.Context
 import android.graphics.Bitmap
-import org.opencv.android.Utils
-import org.opencv.core.Mat
-import org.opencv.imgcodecs.Imgcodecs
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 负责本地人脸样本的保存与索引维护。
+ * 负责本地人脸样本、512 维特征向量 (.vec) 与索引维护。
  *
  * 存储结构：
  * - files/faces/
- *   - index.csv   (label,personName)
- *   - 1_xxx.png   (灰度 200x200)
- *   - 2_xxx.png
+ *   - index.csv         (label,personName)
+ *   - 1_xxx.png         (112x112 对齐人脸缩略图)
+ *   - 1_xxx.vec         (512 个 float32 小端二进制，2048 字节)
  */
 open class FaceStorage(private val context: Context) {
     private val facesDir: File = File(context.filesDir, "faces")
@@ -32,12 +31,11 @@ open class FaceStorage(private val context: Context) {
     private fun ensureDirs() {
         if (!facesDir.exists()) facesDir.mkdirs()
         if (!indexFile.exists()) indexFile.writeText("")
-        // 计算下一个可用 label
         val max = readIndex().maxOfOrNull { it.label } ?: 0
         nextLabel.set(max + 1)
     }
 
-    fun readIndex(): List<IndexEntry> {
+    open fun readIndex(): List<IndexEntry> {
         if (!indexFile.exists()) return emptyList()
         val lines = indexFile.readLines()
         val result = ArrayList<IndexEntry>(lines.size)
@@ -51,21 +49,21 @@ open class FaceStorage(private val context: Context) {
         return result
     }
 
-    fun findLabelByName(personName: String): Int? {
+    open fun findLabelByName(personName: String): Int? {
         val name = personName.trim()
         if (name.isEmpty()) return null
         return readIndex().firstOrNull { it.name == name }?.label
     }
 
-    fun findNameByLabel(label: Int): String? {
+    open fun findNameByLabel(label: Int): String? {
         return readIndex().firstOrNull { it.label == label }?.name
     }
 
-    fun getNewLabel(): Int {
+    open fun getNewLabel(): Int {
         return nextLabel.getAndIncrement()
     }
 
-    fun allocateLabelForName(personName: String): Int {
+    open fun allocateLabelForName(personName: String): Int {
         val existing = findLabelByName(personName)
         if (existing != null) return existing
         val newLabel = getNewLabel()
@@ -73,18 +71,11 @@ open class FaceStorage(private val context: Context) {
         return newLabel
     }
 
-    fun saveLabelMap(label: Int, name: String) {
+    open fun saveLabelMap(label: Int, name: String) {
         indexFile.appendText("$label,${name.trim()}\n")
     }
 
-    fun saveFaceMat(face200: Mat, label: Int): File {
-        val fileName = "${label}_${System.currentTimeMillis()}.png"
-        val outFile = File(facesDir, fileName)
-        Imgcodecs.imwrite(outFile.absolutePath, face200)
-        return outFile
-    }
-
-    fun saveFaceBitmap(bitmap: Bitmap, label: Int): File {
+    open fun saveFaceBitmap(bitmap: Bitmap, label: Int): File {
         val fileName = "${label}_${System.currentTimeMillis()}.png"
         val outFile = File(facesDir, fileName)
         FileOutputStream(outFile).use { out ->
@@ -93,24 +84,54 @@ open class FaceStorage(private val context: Context) {
         return outFile
     }
 
-    fun listFaceImageFiles(): List<File> {
+    open fun vectorFileForImage(imageFile: File): File {
+        val baseName = imageFile.nameWithoutExtension
+        return File(imageFile.parentFile ?: facesDir, "$baseName.vec")
+    }
+
+    open fun saveEmbedding(imageFile: File, embedding: FloatArray): File {
+        val vecFile = vectorFileForImage(imageFile)
+        val byteBuffer = ByteBuffer.allocate(embedding.size * Float.SIZE_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        for (v in embedding) {
+            byteBuffer.putFloat(v)
+        }
+        vecFile.writeBytes(byteBuffer.array())
+        return vecFile
+    }
+
+    open fun loadEmbedding(imageFile: File): FloatArray? {
+        val vecFile = vectorFileForImage(imageFile)
+        if (!vecFile.exists() || vecFile.length() == 0L || vecFile.length() % Float.SIZE_BYTES != 0L) {
+            return null
+        }
+        val bytes = vecFile.readBytes()
+        val count = bytes.size / Float.SIZE_BYTES
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        return FloatArray(count) { buffer.float }
+    }
+
+    open fun listFaceImageFiles(): List<File> {
         if (!facesDir.exists()) return emptyList()
         return facesDir.listFiles { f ->
             f.isFile && (f.name.endsWith(".png", ignoreCase = true) || f.name.endsWith(".jpg", ignoreCase = true))
         }?.toList() ?: emptyList()
     }
 
-    fun parseLabelFromFileName(file: File): Int? {
-        // 约定：label_*.png
+    open fun parseLabelFromFileName(file: File): Int? {
         val prefix = file.name.substringBefore('_', missingDelimiterValue = "")
         return prefix.toIntOrNull()
     }
 
-    fun deleteByImagePaths(paths: List<String>) {
+    open fun deleteByImagePaths(paths: List<String>) {
         paths.forEach { path ->
             val file = File(path)
             if (file.exists() && file.parentFile == facesDir) {
                 file.delete()
+            }
+            val vecFile = vectorFileForImage(file)
+            if (vecFile.exists() && vecFile.parentFile == facesDir) {
+                vecFile.delete()
             }
         }
     }

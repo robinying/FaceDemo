@@ -17,7 +17,11 @@ import kotlin.math.min
  * It manages its own Bitmap cache to avoid crashes in Utils.matToBitmap when Mat size changes.
  * It also handles drawing the bitmap to the canvas with proper scaling (FitCenter).
  */
-class PortraitCameraView(context: Context, attrs: AttributeSet? = null) : JavaCamera2View(context, attrs) {
+class PortraitCameraView : JavaCamera2View {
+
+    constructor(context: Context, cameraId: Int) : super(context, cameraId)
+
+    constructor(context: Context, attrs: AttributeSet?) : super(context, attrs)
 
     private var mCacheBitmap: Bitmap? = null
     private val mMatrix = Matrix()

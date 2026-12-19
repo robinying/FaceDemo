@@ -2,136 +2,167 @@ package com.robin.facedemo.ui.list
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
-import com.robin.facedemo.R
-import com.robin.facedemo.data.repository.FaceRepositoryImpl
+import com.robin.facedemo.FaceDemoApplication
 import com.robin.facedemo.domain.model.Face
-import com.robin.facedemo.domain.repository.FaceRepository
-import com.robin.facedemo.utils.OpenCvCascadeUtil
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.opencv.android.Utils
-import org.opencv.core.Mat
-import org.opencv.core.MatOfRect
-import org.opencv.core.Size
-import org.opencv.imgproc.Imgproc
-import org.opencv.android.OpenCVLoader
+
+data class PendingFaceImport(
+    val alignedBitmap: Bitmap,
+    val embedding: FloatArray,
+    val warnings: List<String>
+)
+
+data class FaceLibraryUiState(
+    val faces: List<Face> = emptyList(),
+    val isLoading: Boolean = false,
+    val isImporting: Boolean = false,
+    val selectedIds: Set<String> = emptySet(),
+    val pendingImport: PendingFaceImport? = null,
+    val snackbarMessage: String? = null
+) {
+    val isSelectionMode: Boolean get() = selectedIds.isNotEmpty()
+}
 
 class FaceListViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository: FaceRepository = FaceRepositoryImpl(application)
+    private val app = application as FaceDemoApplication
+    private val repository = app.faceRepository
+    private val faceEngine = app.faceEngine
+
+    private val _uiState = MutableStateFlow(FaceLibraryUiState())
+    val uiState: StateFlow<FaceLibraryUiState> = _uiState.asStateFlow()
 
     init {
-        if (!OpenCVLoader.initDebug()) {
-            android.util.Log.e("FaceListViewModel", "OpenCV initialization failed!")
-        }
+        loadFaces()
     }
-
-    private val _faces = MutableLiveData<List<Face>>()
-    val faces: LiveData<List<Face>> = _faces
-
-    private val _status = MutableLiveData<String>()
-    val status: LiveData<String> = _status
-
-    private val _detectedFace = MutableLiveData<Bitmap?>()
-    val detectedFace: LiveData<Bitmap?> = _detectedFace
 
     fun loadFaces() {
         viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
             try {
-                _faces.value = repository.getAllFaces()
-            } catch (e: Exception) {
-                _status.value = "Error loading faces: ${e.message}"
-            }
-        }
-    }
-
-    fun detectFace(uri: Uri) {
-        viewModelScope.launch {
-            val bitmap = withContext(Dispatchers.Default) {
-                try {
-                    val context = getApplication<Application>()
-                    val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
-                    val originalBitmap = BitmapFactory.decodeStream(inputStream)
-                    inputStream.close()
-                    
-                    if (originalBitmap == null) return@withContext null
-                    
-                    val mat = Mat()
-                    Utils.bitmapToMat(originalBitmap, mat)
-                    
-                    val grayMat = Mat()
-                    Imgproc.cvtColor(mat, grayMat, Imgproc.COLOR_BGR2GRAY)
-                    
-                    val cascade = OpenCvCascadeUtil.loadFaceCascade(
-                        context, 
-                        R.raw.haarcascade_frontalface_alt, 
-                        "haarcascade_frontalface_alt.xml"
+                val migrated = repository.ensureEmbeddingsMigrated(faceEngine)
+                val faces = repository.getAllFaces()
+                _uiState.update {
+                    it.copy(
+                        faces = faces,
+                        isLoading = false,
+                        selectedIds = it.selectedIds.intersect(faces.map { f -> f.id }.toSet()),
+                        snackbarMessage = if (migrated > 0) "已为 $migrated 条旧样本自动补算特征向量" else it.snackbarMessage
                     )
-                    
-                    val faces = MatOfRect()
-                    cascade?.detectMultiScale(grayMat, faces)
-                    
-                    val faceArray = faces.toArray()
-                    if (faceArray.isEmpty()) return@withContext null
-                    
-                    val faceRect = faceArray.maxByOrNull { it.width * it.height }!!
-                    val faceColorMat = Mat(mat, faceRect)
-                    val resizedMat = Mat()
-                    Imgproc.resize(faceColorMat, resizedMat, Size(200.0, 200.0))
-                    
-                    val faceBitmap = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
-                    Utils.matToBitmap(resizedMat, faceBitmap)
-                    
-                    faceColorMat.release()
-                    resizedMat.release()
-                    
-                    faceBitmap
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    null
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        snackbarMessage = "加载人脸库失败: ${e.message}"
+                    )
                 }
             }
-            
-            if (bitmap != null) {
-                _detectedFace.value = bitmap
-            } else {
-                _status.value = "未检测到人脸或无法读取图片"
+        }
+    }
+
+    fun importFromUri(uri: Uri) {
+        if (_uiState.value.isImporting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImporting = true) }
+            try {
+                val result = faceEngine.extractFromUri(uri, returnAlignedBitmap = true)
+                val aligned = result.alignedBitmap
+                if (aligned != null) {
+                    _uiState.update {
+                        it.copy(
+                            isImporting = false,
+                            pendingImport = PendingFaceImport(
+                                alignedBitmap = aligned,
+                                embedding = result.encoding,
+                                warnings = result.warnings
+                            )
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(isImporting = false, snackbarMessage = "未能提取人脸图像")
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isImporting = false,
+                        snackbarMessage = e.message ?: "未检测到人脸或无法读取图片"
+                    )
+                }
             }
         }
     }
 
-    fun addFace(bitmap: Bitmap, name: String) {
+    fun confirmPendingImport(name: String) {
+        val pending = _uiState.value.pendingImport ?: return
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "请输入姓名") }
+            return
+        }
         viewModelScope.launch {
             try {
-                repository.addFace(bitmap, name)
-                _status.value = "保存成功"
+                repository.addFace(pending.alignedBitmap, trimmed, pending.embedding)
+                pending.alignedBitmap.recycle()
+                _uiState.update { it.copy(pendingImport = null, snackbarMessage = "已保存：$trimmed") }
                 loadFaces()
             } catch (e: Exception) {
-                _status.value = "Error adding face: ${e.message}"
+                _uiState.update { it.copy(snackbarMessage = "保存失败: ${e.message}") }
             }
         }
     }
-    
-    fun deleteFaces(faces: List<Face>) {
+
+    fun dismissPendingImport() {
+        _uiState.value.pendingImport?.alignedBitmap?.recycle()
+        _uiState.update { it.copy(pendingImport = null) }
+    }
+
+    fun toggleSelection(faceId: String) {
+        _uiState.update { state ->
+            val next = if (faceId in state.selectedIds) {
+                state.selectedIds - faceId
+            } else {
+                state.selectedIds + faceId
+            }
+            state.copy(selectedIds = next)
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedIds = emptySet()) }
+    }
+
+    fun deleteSelected() {
+        val state = _uiState.value
+        val toDelete = state.faces.filter { it.id in state.selectedIds }
+        if (toDelete.isEmpty()) return
+
         viewModelScope.launch {
             try {
-                repository.deleteFaces(faces)
-                _status.value = "删除成功"
+                repository.deleteFaces(toDelete)
+                _uiState.update {
+                    it.copy(
+                        selectedIds = emptySet(),
+                        snackbarMessage = "已删除 ${toDelete.size} 条人脸数据"
+                    )
+                }
                 loadFaces()
             } catch (e: Exception) {
-                _status.value = "删除失败: ${e.message}"
+                _uiState.update { it.copy(snackbarMessage = "删除失败: ${e.message}") }
             }
         }
     }
-    
-    fun clearDetectedFace() {
-        _detectedFace.value = null
+
+    fun consumeSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
     }
 }

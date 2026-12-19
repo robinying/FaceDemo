@@ -24,6 +24,15 @@
 -keep class org.opencv.** { *; }
 -keep interface org.opencv.** { *; }
 
+# --- ONNX Runtime ---
+-keep class ai.onnxruntime.** { *; }
+-keep interface ai.onnxruntime.** { *; }
+
+# --- Google ML Kit Face Detection ---
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_face.** { *; }
+-dontwarn com.google.mlkit.**
+
 # Keep JNI methods
 -keepclasseswithmembernames class * {
     native <methods>;

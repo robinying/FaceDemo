@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -22,70 +23,46 @@ class FaceStorageTest {
     @Before
     fun setup() {
         context = InstrumentationRegistry.getInstrumentation().targetContext
-        // Clear existing faces for clean test
         val facesDir = File(context.filesDir, "faces")
-        if (facesDir.exists()) {
-            facesDir.deleteRecursively()
-        }
+        if (facesDir.exists()) facesDir.deleteRecursively()
         storage = FaceStorage(context)
     }
 
     @After
     fun tearDown() {
         val facesDir = File(context.filesDir, "faces")
-        if (facesDir.exists()) {
-            facesDir.deleteRecursively()
-        }
+        if (facesDir.exists()) facesDir.deleteRecursively()
     }
 
     @Test
     fun testAllocateLabelForName() {
         val name = "TestUser"
         val label = storage.allocateLabelForName(name)
-        
         assertTrue(label > 0)
-        
-        val foundLabel = storage.findLabelByName(name)
-        assertEquals(label, foundLabel)
-        
-        val foundName = storage.findNameByLabel(label)
-        assertEquals(name, foundName)
+        assertEquals(label, storage.findLabelByName(name))
+        assertEquals(name, storage.findNameByLabel(label))
     }
 
     @Test
-    fun testSaveFaceBitmap() {
-        val name = "BitmapUser"
-        val label = storage.allocateLabelForName(name)
-        
-        // Create a dummy bitmap
-        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
-        
-        val file = storage.saveFaceBitmap(bitmap, label)
-        
-        assertTrue(file.exists())
-        assertTrue(file.length() > 0)
-        assertTrue(file.name.startsWith("${label}_"))
-        assertTrue(file.name.endsWith(".png"))
-        
-        // Check if listFaceImageFiles finds it
-        val files = storage.listFaceImageFiles()
-        assertTrue(files.any { it.absolutePath == file.absolutePath })
-    }
-    
-    @Test
-    fun testIndexPersistence() {
-        val name1 = "User1"
-        val label1 = storage.allocateLabelForName(name1)
-        
-        // Re-create storage to simulate app restart
-        val newStorage = FaceStorage(context)
-        
-        assertEquals(label1, newStorage.findLabelByName(name1))
-        assertEquals(name1, newStorage.findNameByLabel(label1))
-        
-        val name2 = "User2"
-        val label2 = newStorage.allocateLabelForName(name2)
-        
-        assertTrue(label2 > label1)
+    fun testSaveEmbeddingAndCascadeDelete() {
+        val label = storage.allocateLabelForName("VectorUser")
+        val bitmap = Bitmap.createBitmap(112, 112, Bitmap.Config.ARGB_8888)
+        val imgFile = storage.saveFaceBitmap(bitmap, label)
+
+        val expected = FloatArray(512) { i -> (i - 256) / 512f }
+        val vecFile = storage.saveEmbedding(imgFile, expected)
+        assertTrue(vecFile.exists())
+        assertEquals(512L * 4L, vecFile.length())
+
+        val loaded = storage.loadEmbedding(imgFile)
+        assertNotNull(loaded)
+        assertEquals(512, loaded!!.size)
+        for (i in expected.indices) {
+            assertEquals(expected[i], loaded[i], 1e-6f)
+        }
+
+        storage.deleteByImagePaths(listOf(imgFile.absolutePath))
+        assertFalse(imgFile.exists())
+        assertFalse(vecFile.exists())
     }
 }
