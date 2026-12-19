@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.robin.facedemo.data.local.FaceStorage
+import com.robin.facedemo.data.local.db.FaceDatabase
 import com.robin.facedemo.data.repository.FaceRepositoryImpl
 import com.robin.facedemo.domain.repository.FaceRepository
 import com.robin.facedemo.domain.service.FaceCompareService
@@ -22,10 +23,12 @@ fun interface UriDisplayNameResolver {
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
+    val faceDatabase: FaceDatabase by lazy { FaceDatabase.create(appContext) }
+
     val faceStorage: FaceStorage by lazy { FaceStorage(appContext) }
 
     val faceRepository: FaceRepository by lazy {
-        FaceRepositoryImpl(appContext, faceStorage)
+        FaceRepositoryImpl(faceDatabase.faceDao(), faceStorage)
     }
 
     val faceEngine: FaceEngine by lazy {
@@ -68,5 +71,6 @@ class AppContainer(context: Context) {
 
     fun close() {
         faceEngine.close()
+        faceDatabase.close()
     }
 }

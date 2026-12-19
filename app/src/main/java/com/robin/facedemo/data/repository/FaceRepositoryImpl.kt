@@ -1,131 +1,169 @@
 package com.robin.facedemo.data.repository
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.robin.facedemo.data.local.FaceStorage
+import com.robin.facedemo.data.local.db.EmbeddingCodec
+import com.robin.facedemo.data.local.db.FaceDao
+import com.robin.facedemo.data.local.db.FaceSampleEntity
+import com.robin.facedemo.data.local.db.FaceSampleWithPerson
+import com.robin.facedemo.data.local.db.PersonEntity
 import com.robin.facedemo.domain.model.Face
 import com.robin.facedemo.domain.repository.FaceRepository
 import com.robin.facedemo.engine.FaceEngine
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
 class FaceRepositoryImpl(
-    private val context: Context,
-    private val storage: FaceStorage = FaceStorage(context)
+    private val faceDao: FaceDao,
+    private val storage: FaceStorage
 ) : FaceRepository {
 
-    private val writeMutex = Mutex()
-    private val _facesFlow = MutableStateFlow<List<Face>>(emptyList())
-    override val facesFlow: StateFlow<List<Face>> = _facesFlow.asStateFlow()
-
-    @Volatile
-    private var loadedOnce = false
-
-    override suspend fun refresh(): List<Face> = withContext(Dispatchers.IO) {
-        writeMutex.withLock {
-            loadFromDiskLocked()
-        }
+    companion object {
+        private const val TAG = "FaceRepositoryImpl"
     }
 
+    private val migrationMutex = Mutex()
+
+    @Volatile
+    private var legacyImported = false
+
+    override val facesFlow: Flow<List<Face>> =
+        faceDao.observeAllSamples().map { rows -> rows.map { it.toDomain() } }
+
     override suspend fun getAllFaces(): List<Face> = withContext(Dispatchers.IO) {
-        if (loadedOnce) {
-            return@withContext _facesFlow.value
-        }
-        writeMutex.withLock {
-            if (loadedOnce) _facesFlow.value else loadFromDiskLocked()
-        }
+        importLegacyFilesIfNeeded()
+        faceDao.getAllSamples().map { it.toDomain() }
     }
 
     override suspend fun addFace(bitmap: Bitmap, name: String, embedding: FloatArray?): Face =
         withContext(Dispatchers.IO) {
-            writeMutex.withLock {
-                val label = storage.allocateLabelForName(name)
-                val file = storage.saveFaceBitmap(bitmap, label)
-                if (embedding != null) {
-                    storage.saveEmbedding(file, embedding)
-                }
-                val created = Face(
-                    id = file.absolutePath,
-                    name = name.trim(),
+            val trimmed = name.trim()
+            require(trimmed.isNotEmpty()) { "姓名不能为空" }
+
+            val personId = getOrCreatePersonId(trimmed)
+            val file = storage.saveFaceBitmap(bitmap, personId.toInt())
+            val encodedEmb = embedding?.let { EmbeddingCodec.encode(it) }
+            val sampleId = faceDao.insertSample(
+                FaceSampleEntity(
+                    personId = personId,
                     imagePath = file.absolutePath,
-                    label = label,
-                    embedding = embedding
+                    embedding = encodedEmb
                 )
-                if (loadedOnce) {
-                    val updated = (_facesFlow.value + created)
-                        .sortedWith(compareBy<Face> { it.label }.thenByDescending { File(it.imagePath).lastModified() })
-                    _facesFlow.value = updated
-                } else {
-                    loadFromDiskLocked()
-                }
-                created
-            }
+            )
+
+            Face(
+                id = sampleId.toString(),
+                name = trimmed,
+                imagePath = file.absolutePath,
+                label = personId.toInt(),
+                embedding = embedding,
+                personId = personId,
+                sampleId = sampleId
+            )
         }
 
-    override suspend fun getFaceName(label: Int): String? = withContext(Dispatchers.IO) {
-        storage.findNameByLabel(label)
-    }
+    override suspend fun renamePerson(personId: Long, newName: String) = withContext(Dispatchers.IO) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return@withContext
 
-    override suspend fun getNewLabel(): Int = withContext(Dispatchers.IO) {
-        storage.getNewLabel()
+        val existingTarget = faceDao.findPersonByName(trimmed)
+        if (existingTarget != null && existingTarget.id != personId) {
+            // 若目标姓名已存在，自动将当前人员的所有样本合并过去并删除旧人员记录
+            faceDao.reassignSamples(sourcePersonId = personId, targetPersonId = existingTarget.id)
+            faceDao.deletePersonById(personId)
+        } else {
+            faceDao.renamePerson(personId, trimmed)
+        }
     }
 
     override suspend fun deleteFaces(faces: List<Face>) = withContext(Dispatchers.IO) {
         if (faces.isEmpty()) return@withContext
-        writeMutex.withLock {
-            val paths = faces.map { it.imagePath }
-            storage.deleteByImagePaths(paths)
-            val removedIds = faces.map { it.id }.toSet()
-            if (loadedOnce) {
-                _facesFlow.value = _facesFlow.value.filterNot { it.id in removedIds }
-            }
+        val sampleIds = faces.mapNotNull { it.sampleId.takeIf { id -> id > 0L } }
+        if (sampleIds.isNotEmpty()) {
+            faceDao.deleteSamplesByIds(sampleIds)
+            faceDao.deleteOrphanPersons()
         }
+        storage.deleteByImagePaths(faces.map { it.imagePath })
     }
 
     override suspend fun ensureEmbeddingsMigrated(engine: FaceEngine): Int = withContext(Dispatchers.IO) {
+        importLegacyFilesIfNeeded()
         var migrated = 0
-        val files = writeMutex.withLock { storage.listFaceImageFiles() }
-        for (file in files) {
-            if (storage.loadEmbedding(file) != null) continue
+        val missing = faceDao.getSamplesWithoutEmbedding()
+        for (sample in missing) {
+            val file = File(sample.imagePath)
+            if (!file.exists()) continue
             try {
                 val res = engine.extractFromFile(file, returnAlignedBitmap = false)
-                writeMutex.withLock {
-                    storage.saveEmbedding(file, res.encoding)
-                }
+                faceDao.updateSampleEmbedding(sample.id, EmbeddingCodec.encode(res.encoding))
                 migrated++
             } catch (e: Exception) {
-                Log.w("FaceRepositoryImpl", "Skipping legacy face migration for ${file.name}: ${e.message}")
+                Log.w(TAG, "Skipping embedding backfill for ${file.name}: ${e.message}")
             }
-        }
-        if (migrated > 0 || !loadedOnce) {
-            writeMutex.withLock { loadFromDiskLocked() }
         }
         migrated
     }
 
-    private fun loadFromDiskLocked(): List<Face> {
-        val files = storage.listFaceImageFiles()
-        val list = files.mapNotNull { file ->
-            val label = storage.parseLabelFromFileName(file) ?: return@mapNotNull null
-            val name = storage.findNameByLabel(label) ?: "Unknown"
-            val embedding = storage.loadEmbedding(file)
-            Face(
-                id = file.absolutePath,
-                name = name,
-                imagePath = file.absolutePath,
-                label = label,
-                embedding = embedding
-            )
-        }.sortedWith(compareBy<Face> { it.label }.thenByDescending { File(it.imagePath).lastModified() })
-        _facesFlow.value = list
-        loadedOnce = true
-        return list
+    private suspend fun getOrCreatePersonId(name: String): Long {
+        val existing = faceDao.findPersonByName(name)
+        if (existing != null) return existing.id
+        val insertedId = faceDao.insertPerson(PersonEntity(name = name))
+        return if (insertedId > 0L) {
+            insertedId
+        } else {
+            faceDao.findPersonByName(name)?.id
+                ?: throw IllegalStateException("Failed to create person: $name")
+        }
     }
+
+    /**
+     * 首次启动时将旧版 files/faces/index.csv + *.png + *.vec 无缝导入 Room 数据库（幂等）。
+     */
+    private suspend fun importLegacyFilesIfNeeded() {
+        if (legacyImported) return
+        migrationMutex.withLock {
+            if (legacyImported) return
+            val existingCount = faceDao.countSamples()
+            val files = storage.listFaceImageFiles()
+            if (existingCount == 0 && files.isNotEmpty()) {
+                var imported = 0
+                for (file in files) {
+                    val label = storage.parseLabelFromFileName(file) ?: continue
+                    val name = storage.findNameByLabel(label)?.trim().takeUnless { it.isNullOrEmpty() }
+                        ?: "未命名#$label"
+                    val personId = getOrCreatePersonId(name)
+                    val vec = storage.loadEmbedding(file)?.let { EmbeddingCodec.encode(it) }
+                    val inserted = faceDao.insertSample(
+                        FaceSampleEntity(
+                            personId = personId,
+                            imagePath = file.absolutePath,
+                            embedding = vec,
+                            createdAt = file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+                        )
+                    )
+                    if (inserted > 0L) imported++
+                }
+                if (imported > 0) {
+                    Log.i(TAG, "Migrated $imported legacy face samples into Room database")
+                }
+            }
+            legacyImported = true
+        }
+    }
+
+    private fun FaceSampleWithPerson.toDomain(): Face = Face(
+        id = sampleId.toString(),
+        name = personName,
+        imagePath = imagePath,
+        label = personId.toInt(),
+        embedding = EmbeddingCodec.decode(embedding),
+        personId = personId,
+        sampleId = sampleId
+    )
 }

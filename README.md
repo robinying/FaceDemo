@@ -15,12 +15,12 @@
   - `< 50%`：疑似不同人
 
 ### 2. 相机实时录入与免训练 1:N 识别
-- 告别传统 LBPH 手动训练流程：录入即落盘 `112×112` 对齐图 + `512×4 = 2048B` 二进制特征向量（`.vec`），录入后立即用于 1:N 检索；基于 `StateFlow` 响应式缓存，录入后人脸库页毫秒级自动同步。
+- 告别传统 LBPH 手动训练流程：录入即落盘 `112×112` 对齐图，并将 512 维特征向量以 `BLOB`（2048B）存入 **Room 数据库**，录入后立即用于 1:N 检索；基于 Room `Flow` 响应式查询，录入后人脸库页毫秒级自动同步。
 - 基于 **CameraX 1.4.1** 实现全屏无黑边沉浸预览与前后摄像头一键切换，内置纯 Kotlin 实时滤镜引擎（零 OpenCV 依赖）：**原图 / 赛璐璐卡通 / 素描 / 油画 / 复古**。
 
-### 3. 本地人脸库管理
-- 2 列 Material 3 卡片网格（Coil 异步加载，无主线程解码卡顿），标注 `512D` 特征状态。
-- 支持长按多选批量删除（联动清理图片与 `.vec` 特征文件）、右下角 FAB 相册导入（带 112×112 对齐预览与告警提示），并支持历史旧样本自动补算迁移。
+### 3. 本地人脸库管理（Room 数据库）
+- 2 列 Material 3 卡片网格（Coil 异步加载，无主线程解码卡顿），标题实时统计人数与样本数，卡片标注 `512D` 特征状态。
+- 支持顶部**按姓名实时搜索**、点击编辑图标**重命名人员**（同名自动合并样本）、长按多选批量删除（联动清理孤儿人员记录与磁盘图片）、右下角 FAB 相册导入（带 112×112 对齐预览与告警提示），并支持旧版 `index.csv/.vec` 首次启动自动无缝迁移。
 
 ### 4. 现代 Android 工程化特性
 - **Jetpack Compose + Material 3**：单 Activity（`MainActivity`）+ 底部三 Tab 导航 + 浅色/深色模式 + Edge-to-Edge 沉浸式状态栏 + 定制 Adaptive Icon（含 Android 13+ Monochrome 单色主题图标）。
@@ -49,6 +49,7 @@ flowchart LR
 | 人脸对齐 | 纯 Kotlin 4 自由度 2D 相似变换（Umeyama 闭式解）+ 缺省外扩 15% 兜底 |
 | 特征提取 | ONNX Runtime Android (`1.24.3`) + InsightFace `w600k_mbf.onnx`（FP16 权重，512 维） |
 | 实时相机与滤镜 | CameraX (`1.4.1`, `PreviewView` + `ImageAnalysis`) + 纯 Kotlin `CameraFilterProcessor`（零 OpenCV 依赖） |
+| 本地持久化 | Room (`2.6.1` + KSP `2.0.21-1.0.28`，`PersonEntity` + `FaceSampleEntity` `BLOB` 向量存储) |
 | 系统兼容 | `minSdk = 28` / `targetSdk = 36` / `arm64-v8a` / **16 KB Page Size Ready** |
 
 ---
@@ -73,7 +74,9 @@ app/src/main/
     │   ├── repository/                     # FaceRepository 接口
     │   └── service/                        # Scoring / FaceCompareService
     ├── data/                               # 本地持久化层
-    │   ├── local/FaceStorage.kt            # files/faces/index.csv + *.png + *.vec (2048B)
+    │   ├── local/
+    │   │   ├── FaceStorage.kt              # 112x112 缩略图文件存取 & 旧版数据兼容读取
+    │   │   └── db/                         # Room: FaceDatabase / FaceDao / PersonEntity / FaceSampleEntity / EmbeddingCodec
     │   └── repository/FaceRepositoryImpl.kt
     └── ui/                                 # Jetpack Compose + Material 3 界面层
         ├── main/MainActivity.kt

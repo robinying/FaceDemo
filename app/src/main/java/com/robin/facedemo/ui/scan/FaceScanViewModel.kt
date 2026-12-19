@@ -92,10 +92,11 @@ class FaceScanViewModel(
                     repository.addFace(aligned, name, extracted.encoding)
                     aligned.recycle()
                 }
-                val total = repository.facesFlow.value.size
+                val total = repository.getAllFaces().size
                 _uiState.update {
                     it.copy(
                         isBusy = false,
+                        enrolledCount = total,
                         statusMessage = "已录入「$name」，现可直接识别（人脸库 $total 条）"
                     )
                 }

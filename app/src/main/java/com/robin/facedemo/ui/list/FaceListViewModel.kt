@@ -24,12 +24,21 @@ data class PendingFaceImport(
 
 data class FaceLibraryUiState(
     val faces: List<Face> = emptyList(),
+    val searchQuery: String = "",
     val isLoading: Boolean = false,
     val isImporting: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
     val pendingImport: PendingFaceImport? = null
 ) {
     val isSelectionMode: Boolean get() = selectedIds.isNotEmpty()
+    val filteredFaces: List<Face>
+        get() {
+            val q = searchQuery.trim()
+            return if (q.isEmpty()) faces
+            else faces.filter { it.name.contains(q, ignoreCase = true) }
+        }
+    val distinctPersonCount: Int
+        get() = faces.map { it.personId }.toSet().size
 }
 
 class FaceListViewModel(
@@ -128,6 +137,26 @@ class FaceListViewModel(
     fun dismissPendingImport() {
         _uiState.value.pendingImport?.alignedBitmap?.recycle()
         _uiState.update { it.copy(pendingImport = null) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun renamePerson(personId: Long, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            _events.trySend("姓名不能为空")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                repository.renamePerson(personId, trimmed)
+                _events.trySend("已更名为：$trimmed")
+            } catch (e: Exception) {
+                _events.trySend("重命名失败: ${e.message}")
+            }
+        }
     }
 
     fun toggleSelection(faceId: String) {
