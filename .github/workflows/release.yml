@@ -78,6 +78,40 @@ jobs:
             -PversionName="${{ steps.version.outputs.version_name }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}"
 
+      - name: Verify 16 KB ELF page-size alignment
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          import sys, zipfile, struct
+
+          apk = "app/build/outputs/apk/release/app-release.apk"
+          failed = []
+          with zipfile.ZipFile(apk) as z:
+              so_files = [i for i in z.infolist() if i.filename.endswith(".so")]
+              if not so_files:
+                  print("No .so libraries found in APK")
+              for info in so_files:
+                  data = z.read(info.filename)
+                  if data[:4] != b"\x7fELF" or data[4] != 2:
+                      continue
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize = struct.unpack_from("<H", data, 54)[0]
+                  e_phnum = struct.unpack_from("<H", data, 56)[0]
+                  aligns = []
+                  for i in range(e_phnum):
+                      off = e_phoff + i * e_phentsize
+                      if struct.unpack_from("<I", data, off)[0] == 1:
+                          aligns.append(struct.unpack_from("<Q", data, off + 48)[0])
+                  ok = all(a >= 16384 for a in aligns)
+                  print(f"{'OK 16KB' if ok else 'FAIL 4KB':8s} aligns={[hex(a) for a in aligns]} {info.filename}")
+                  if not ok:
+                      failed.append(info.filename)
+          if failed:
+              print("ERROR: Non-16KB-aligned libraries detected:", failed, file=sys.stderr)
+              sys.exit(1)
+          print("All native libraries are 16 KB page-size aligned.")
+          EOF
+
       - name: Prepare release artifacts
         id: artifact
         shell: bash

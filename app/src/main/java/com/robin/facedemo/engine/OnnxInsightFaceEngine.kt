@@ -168,24 +168,21 @@ class OnnxInsightFaceEngine(
                 val allDetected = detector.detectAllFaces(decoded)
                 val extracted = allDetected.map { face ->
                     val aligned = FaceAligner.alignFace(decoded, face)
-                    try {
-                        val emb = runInference(aligned)
-                        val attrs = genderAgeEngine.predict(decoded, face.boundingBox, face.pose.roll)
-                        val box = NormalizedRect(
-                            left = (face.boundingBox.left.toFloat() / imgW).coerceIn(0f, 1f),
-                            top = (face.boundingBox.top.toFloat() / imgH).coerceIn(0f, 1f),
-                            right = (face.boundingBox.right.toFloat() / imgW).coerceIn(0f, 1f),
-                            bottom = (face.boundingBox.bottom.toFloat() / imgH).coerceIn(0f, 1f)
-                        )
-                        ExtractedGroupFace(
-                            box = box,
-                            encoding = emb,
-                            attributes = attrs,
-                            warnings = face.warnings
-                        )
-                    } finally {
-                        aligned.recycle()
-                    }
+                    val emb = runInference(aligned)
+                    val attrs = genderAgeEngine.predict(decoded, face.boundingBox, face.pose.roll)
+                    val box = NormalizedRect(
+                        left = (face.boundingBox.left.toFloat() / imgW).coerceIn(0f, 1f),
+                        top = (face.boundingBox.top.toFloat() / imgH).coerceIn(0f, 1f),
+                        right = (face.boundingBox.right.toFloat() / imgW).coerceIn(0f, 1f),
+                        bottom = (face.boundingBox.bottom.toFloat() / imgH).coerceIn(0f, 1f)
+                    )
+                    ExtractedGroupFace(
+                        box = box,
+                        encoding = emb,
+                        attributes = attrs,
+                        alignedBitmap = aligned,
+                        warnings = face.warnings
+                    )
                 }
                 GroupExtractionResult(
                     imageWidth = imgW,
@@ -203,12 +200,23 @@ class OnnxInsightFaceEngine(
             if (detected == null) {
                 LivenessObservation(facePresent = false)
             } else {
+                val w = bitmap.width.coerceAtLeast(1)
+                val h = bitmap.height.coerceAtLeast(1)
+                val box = NormalizedRect(
+                    left = (detected.boundingBox.left.toFloat() / w).coerceIn(0f, 1f),
+                    top = (detected.boundingBox.top.toFloat() / h).coerceIn(0f, 1f),
+                    right = (detected.boundingBox.right.toFloat() / w).coerceIn(0f, 1f),
+                    bottom = (detected.boundingBox.bottom.toFloat() / h).coerceIn(0f, 1f)
+                )
                 LivenessObservation(
                     facePresent = true,
                     pose = detected.pose,
                     leftEyeOpenProb = detected.leftEyeOpenProb,
                     rightEyeOpenProb = detected.rightEyeOpenProb,
-                    smilingProb = detected.smilingProb
+                    smilingProb = detected.smilingProb,
+                    boundingBox = box,
+                    frameWidth = w,
+                    frameHeight = h
                 )
             }
         }

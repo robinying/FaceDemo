@@ -1,5 +1,7 @@
 package com.robin.facedemo.domain.model
 
+import android.graphics.Bitmap
+
 enum class Gender(val label: String) {
     MALE("男"),
     FEMALE("女")
@@ -40,7 +42,9 @@ data class GroupFaceItem(
     val distance: Float,
     val similarity: Float,
     val conclusion: Conclusion,
-    val attributes: FaceAttributes? = null
+    val attributes: FaceAttributes? = null,
+    val alignedBitmap: Bitmap? = null,
+    val encoding: FloatArray? = null
 )
 
 data class GroupPhotoResult(

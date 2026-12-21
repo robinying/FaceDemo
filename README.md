@@ -9,13 +9,14 @@
 ### 1. 端侧离线人脸比对（1 对 1 / 1 对多批量 / 合照全员标注）
 - **1 对 1 照片比对**：相册选图（`PickVisualMedia`，无需额外存储权限），自动完成 EXIF 旋转纠偏、大图降采样（长边 `≤ 1280px`）、5 点关键点 Umeyama 仿射对齐（`112×112`）与 512 维特征提取，展示动画圆形相似度仪表盘、性别标签、余弦距离及语义色结论徽章。
 - **1 对多批量比对**：源图仅编码一次，单张目标图异常（无人脸/坏图）不中断整批，实时进度条与取消支持，结果按相似度降序排行。
-- **合照多人脸标注**：一次检测合照中的所有成员并逐一与本地 Room 人脸库比对，在原图上绘制彩色人脸框与 `#1 姓名` 悬浮标签，下方列表展示每位成员的相似度、结论与性别属性。
+- **合照多人脸标注与闭环**：一次检测合照中的所有成员并逐一与本地 Room 人脸库比对，在原图上绘制彩色人脸框与 `#1 姓名` 悬浮标签；支持将带姓名框的标注图**一键保存至系统相册**（`Pictures/FaceDemo`），并支持点击「未知人员」**一键入库**即时刷新标注。
 - **评分体系**：采用余弦距离 + Sigmoid 评分曲线（默认 `threshold = 0.65`、`steepness = 6.0`）：
   - `≥ 80%`：高度疑似为同一人
   - `50% ~ 79.9%`：疑似为同一人
   - `< 50%`：疑似不同人
 
 ### 2. 相机实时录入、质量拦截与活体防伪识别
+- **实时人脸追踪框**：在 CameraX 预览流上叠加低频（~4.5fps）四角取景追踪框，正脸端正呈翡翠绿，偏航/倾斜过大时自动切换琥珀橙引导调整。
 - **免训练 1:N 识别**：录入即落盘 `112×112` 对齐图并将 512 维特征向量以 `BLOB`（2048B）存入 **Room 数据库**，录入后立即用于 1:N 检索；基于 Room `Flow` 响应式查询，人脸库页毫秒级自动同步。
 - **录入质量检测**：基于 ML Kit 欧拉角（Yaw / Pitch / Roll）、双眼睁开概率与 4 邻域拉普拉斯方差清晰度，自动拦截侧脸、闭眼与模糊画面并弹窗提示（支持重拍或强制保存）。
 - **动作活体防伪**：支持开启「活体校验」开关，识别前随机发起眨眼 / 摇头 / 微笑动作校验，通过后自动触发 1:N 识别并展示性别标签与匹配结果。
@@ -25,8 +26,12 @@
 - 2 列 Material 3 卡片网格（Coil 异步加载，无主线程解码卡顿），标题实时统计人数与样本数，卡片标注 `512D` 特征状态。
 - 支持顶部**按姓名实时搜索**、点击编辑图标**重命名人员**（同名自动合并样本）、长按多选批量删除（联动清理孤儿人员记录与磁盘图片）、右下角 FAB 相册导入（带 112×112 对齐预览与告警提示），并支持旧版 `index.csv/.vec` 首次启动自动无缝迁移。
 
-### 4. 现代 Android 工程化特性
-- **Jetpack Compose + Material 3**：单 Activity（`MainActivity`）+ 底部三 Tab 导航 + 浅色/深色模式 + Edge-to-Edge 沉浸式状态栏 + 定制 Adaptive Icon（含 Android 13+ Monochrome 单色主题图标）。
+### 4. 应用设置与个性化
+- **比对阈值动态可调**：提供「严格 0.55 / 标准 0.65 / 宽松 0.72」三档预设及 `0.45 ~ 0.80` 精细滑块，实时生效于全部比对与识别模式。
+- **外观与主题**：支持「跟随系统 / 浅色 / 深色」即时切换以及 Android 12+ **Material You 动态取色**，并可查看端侧模型与 Room 数据库状态。
+
+### 5. 现代 Android 工程化特性
+- **Jetpack Compose + Material 3**：单 Activity（`MainActivity`）+ 底部四 Tab 导航（照片比对 / 实时识别 / 人脸库 / 设置）+ Edge-to-Edge 沉浸式状态栏 + 定制 Adaptive Icon（含 Android 13+ Monochrome 单色主题图标）。
 - **16 KB 页面大小全面兼容**：全部 6 个 `arm64-v8a` 原生 `.so` 库均通过 ELF `PT_LOAD` 16 KB 对齐校验。
 - **极致轻量化包体**：全面移除 OpenCV + FP16 权重量化模型（`w600k_mbf.onnx` 6.51 MB + `genderage.onnx` 0.65 MB）+ `.so` 压缩 + R8 混淆资源裁剪，Release APK 仅 **~27 MB**。
 - **高可测试架构**：`AppContainer` 轻量依赖注入 + 纯 `ViewModel` 构造函数注入 + 应用启动后台静默预热 ONNX 会话，消除首次比对冷启动等待。
@@ -91,8 +96,9 @@ app/src/main/
         ├── theme/                          # Color / Type / Theme (含语义色板)
         ├── components/                     # SimilarityGauge / ConclusionBadge / WarningBanner
         ├── compare/                        # 1对1 / 1对多照片比对页面与 ViewModel
-        ├── scan/                           # CameraX 实时录入、前后摄切换与纯 Kotlin 滤镜
-        └── list/                           # 本地人脸库网格与相册导入
+        ├── scan/                           # CameraX 实时追踪框、录入质量检测、活体防伪与纯 Kotlin 滤镜
+        ├── list/                           # 本地人脸库网格、搜索、重命名与相册导入
+        └── settings/                       # 阈值调节、主题切换与引擎状态设置页
 ```
 
 ---
@@ -130,12 +136,12 @@ KEY_PASSWORD=your_key_password \
 
 ## GitHub Actions 自动发版
 
-项目已配置 [.github/workflows/release.yml](.github/workflows/release.yml)，支持按语义化版本号自动运行单测、构建签名 Release APK 并发布到 GitHub Releases。
+项目已配置 [.github/workflows/release.yml](.github/workflows/release.yml)，支持按语义化版本号自动运行单测、构建签名 Release APK、执行 **16 KB ELF 对齐门禁校验** 并发布到 GitHub Releases。
 
 ### 触发方式
 1. **推送版本 Tag（推荐）**：
    ```bash
-   git tag v2.0.0 && git push origin v2.0.0
+   git tag v2.2.0 && git push origin v2.2.0
    ```
 2. **手动触发**：在仓库 `Actions → Build & Release Android APK → Run workflow` 输入版本号（如 `2.0.0`）。
 

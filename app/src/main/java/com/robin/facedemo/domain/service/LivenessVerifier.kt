@@ -1,6 +1,7 @@
 package com.robin.facedemo.domain.service
 
 import com.robin.facedemo.domain.model.FacePose
+import com.robin.facedemo.domain.model.NormalizedRect
 import kotlin.math.abs
 
 enum class LivenessChallenge(val prompt: String) {
@@ -14,7 +15,10 @@ data class LivenessObservation(
     val pose: FacePose = FacePose(),
     val leftEyeOpenProb: Float? = null,
     val rightEyeOpenProb: Float? = null,
-    val smilingProb: Float? = null
+    val smilingProb: Float? = null,
+    val boundingBox: NormalizedRect? = null,
+    val frameWidth: Int = 0,
+    val frameHeight: Int = 0
 )
 
 data class LivenessState(

@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -29,6 +30,8 @@ import com.robin.facedemo.ui.list.FaceLibraryScreen
 import com.robin.facedemo.ui.list.FaceListViewModel
 import com.robin.facedemo.ui.scan.FaceScanViewModel
 import com.robin.facedemo.ui.scan.ScanScreen
+import com.robin.facedemo.ui.settings.SettingsScreen
+import com.robin.facedemo.ui.settings.SettingsViewModel
 
 enum class TopLevelDestination(
     val route: String,
@@ -37,7 +40,8 @@ enum class TopLevelDestination(
 ) {
     COMPARE("compare", "照片比对", Icons.Rounded.Compare),
     SCAN("scan", "实时识别", Icons.Rounded.FaceRetouchingNatural),
-    LIBRARY("library", "人脸库", Icons.Rounded.Groups)
+    LIBRARY("library", "人脸库", Icons.Rounded.Groups),
+    SETTINGS("settings", "设置", Icons.Rounded.Settings)
 }
 
 @Composable
@@ -86,6 +90,10 @@ fun FaceDemoApp() {
             composable(TopLevelDestination.LIBRARY.route) {
                 val vm: FaceListViewModel = viewModel(factory = factory)
                 FaceLibraryScreen(viewModel = vm)
+            }
+            composable(TopLevelDestination.SETTINGS.route) {
+                val vm: SettingsViewModel = viewModel(factory = factory)
+                SettingsScreen(viewModel = vm)
             }
         }
     }

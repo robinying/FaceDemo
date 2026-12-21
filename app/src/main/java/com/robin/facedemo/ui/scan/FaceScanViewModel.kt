@@ -3,14 +3,17 @@ package com.robin.facedemo.ui.scan
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.robin.facedemo.data.local.AppSettingsStore
 import com.robin.facedemo.domain.model.FaceAttributes
 import com.robin.facedemo.domain.model.FaceMatchResult
 import com.robin.facedemo.domain.model.FaceQualityReport
+import com.robin.facedemo.domain.model.NormalizedRect
 import com.robin.facedemo.domain.repository.FaceRepository
 import com.robin.facedemo.domain.service.FaceCompareService
 import com.robin.facedemo.domain.service.LivenessState
 import com.robin.facedemo.domain.service.LivenessVerifier
 import com.robin.facedemo.engine.FaceEngine
+import com.robin.facedemo.engine.FaceQualityEvaluator
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 enum class CameraFilterType(val label: String) {
     NONE("原图"),
@@ -37,6 +41,14 @@ data class PendingQualityOverride(
     val attributes: FaceAttributes?
 )
 
+data class TrackedFaceOverlay(
+    val box: NormalizedRect,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val isGoodPose: Boolean,
+    val hint: String? = null
+)
+
 data class FaceScanUiState(
     val statusMessage: String = "准备就绪，正对镜头即可录入或识别",
     val isBusy: Boolean = false,
@@ -44,6 +56,7 @@ data class FaceScanUiState(
     val useFrontCamera: Boolean = true,
     val livenessEnabled: Boolean = false,
     val livenessState: LivenessState = LivenessState(),
+    val trackedFace: TrackedFaceOverlay? = null,
     val enrolledCount: Int = 0,
     val matchResult: FaceMatchResult? = null,
     val pendingQualityOverride: PendingQualityOverride? = null
@@ -52,7 +65,8 @@ data class FaceScanUiState(
 class FaceScanViewModel(
     private val repository: FaceRepository,
     private val faceEngine: FaceEngine,
-    private val compareService: FaceCompareService
+    private val compareService: FaceCompareService,
+    private val settingsStore: AppSettingsStore
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(FaceScanUiState())
@@ -122,10 +136,12 @@ class FaceScanViewModel(
     }
 
     /**
-     * 相机分析线程回调：当处于活体检测中时，周期性检测眨眼/摇头/微笑，通过后自动触发 1:N 识别。
+     * 相机分析线程周期性回调（~4.5fps）：
+     * 1. 始终更新实时人脸追踪框与姿态引导；
+     * 2. 当处于活体检测中时，推进活体状态机，通过后自动触发 1:N 识别。
      */
-    fun onLiveFrameForLiveness(frameSnapshot: Bitmap) {
-        if (!_uiState.value.livenessState.isActive || _uiState.value.isBusy) {
+    fun onLiveTrackingFrame(frameSnapshot: Bitmap) {
+        if (_uiState.value.isBusy) {
             frameSnapshot.recycle()
             return
         }
@@ -138,16 +154,42 @@ class FaceScanViewModel(
             var passed = false
             try {
                 val obs = faceEngine.observeLiveFrame(frameSnapshot)
-                val next = livenessVerifier.onObservation(obs)
-                _uiState.update {
-                    it.copy(livenessState = next, statusMessage = next.hint)
+                val tracked = if (obs.facePresent && obs.boundingBox != null && obs.frameWidth > 0) {
+                    val goodPose = abs(obs.pose.yaw) <= FaceQualityEvaluator.MAX_YAW_DEG &&
+                        abs(obs.pose.pitch) <= FaceQualityEvaluator.MAX_PITCH_DEG &&
+                        abs(obs.pose.roll) <= FaceQualityEvaluator.MAX_ROLL_DEG
+                    val hint = when {
+                        abs(obs.pose.yaw) > FaceQualityEvaluator.MAX_YAW_DEG -> "请正视镜头"
+                        abs(obs.pose.pitch) > FaceQualityEvaluator.MAX_PITCH_DEG -> "请平视镜头"
+                        abs(obs.pose.roll) > FaceQualityEvaluator.MAX_ROLL_DEG -> "请端正头部"
+                        else -> null
+                    }
+                    TrackedFaceOverlay(
+                        box = obs.boundingBox,
+                        frameWidth = obs.frameWidth,
+                        frameHeight = obs.frameHeight,
+                        isGoodPose = goodPose,
+                        hint = hint
+                    )
+                } else null
+
+                if (_uiState.value.livenessState.isActive) {
+                    val next = livenessVerifier.onObservation(obs)
+                    _uiState.update {
+                        it.copy(
+                            trackedFace = tracked,
+                            livenessState = next,
+                            statusMessage = next.hint
+                        )
+                    }
+                    passed = next.isPassed
+                } else {
+                    _uiState.update { it.copy(trackedFace = tracked) }
                 }
-                passed = next.isPassed
             } catch (_: Exception) {
             } finally {
                 livenessFrameBusy.set(false)
                 if (passed) {
-                    // 活体通过，直接用当前帧执行 1:N 识别
                     recognizeFromFrame(frameSnapshot)
                 } else if (!frameSnapshot.isRecycled) {
                     frameSnapshot.recycle()
@@ -257,7 +299,11 @@ class FaceScanViewModel(
             _uiState.update { it.copy(isBusy = true, statusMessage = "正在端侧推理比对…") }
             try {
                 val faces = repository.getAllFaces()
-                val match = compareService.matchAgainstLibrary(frameBitmap, faces)
+                val match = compareService.matchAgainstLibrary(
+                    frameBitmap = frameBitmap,
+                    enrolledFaces = faces,
+                    config = settingsStore.current.toCompareConfig()
+                )
                 val attrText = match.attributes?.let { " · ${it.displayText}" }.orEmpty()
                 val msg = if (match.matchedFace != null) {
                     "识别完成：${match.matchedFace.name}（${String.format("%.1f%%", match.similarity)}）$attrText"

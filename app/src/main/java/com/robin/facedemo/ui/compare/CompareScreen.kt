@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,8 +36,11 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,14 +51,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +74,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -88,9 +101,17 @@ fun CompareScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
@@ -455,6 +476,8 @@ private fun GroupPhotoContent(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) viewModel.setGroupPhotoUri(uri) }
 
+    var enrollingFace by remember { mutableStateOf<GroupFaceItem?>(null) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -513,26 +536,51 @@ private fun GroupPhotoContent(
         }
 
         item {
-            Button(
-                onClick = { viewModel.analyzeGroupPhoto() },
-                enabled = state.groupPhotoUri != null && !state.isAnalyzingGroup,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(14.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (state.isAnalyzingGroup) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text("正在逐一识别合照中的人脸…")
-                } else {
-                    Icon(Icons.Rounded.Groups, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("开始合照全员标注")
+                Button(
+                    onClick = { viewModel.analyzeGroupPhoto() },
+                    enabled = state.groupPhotoUri != null && !state.isAnalyzingGroup,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    if (state.isAnalyzingGroup) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("识别中…")
+                    } else {
+                        Icon(Icons.Rounded.Groups, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("全员标注")
+                    }
+                }
+
+                if (state.groupResult != null) {
+                    FilledTonalButton(
+                        onClick = { viewModel.saveAnnotatedGroupPhoto() },
+                        enabled = !state.isSavingGroupPhoto,
+                        modifier = Modifier.height(50.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (state.isSavingGroupPhoto) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Download, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("保存相册")
+                        }
+                    }
                 }
             }
         }
@@ -553,9 +601,62 @@ private fun GroupPhotoContent(
                 )
             }
             items(res.faces, key = { it.index }) { faceItem ->
-                GroupFaceRow(item = faceItem)
+                GroupFaceRow(
+                    item = faceItem,
+                    onQuickEnroll = { enrollingFace = faceItem }
+                )
             }
         }
+    }
+
+    enrollingFace?.let { target ->
+        var personName by remember(target) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { enrollingFace = null },
+            title = { Text("一键录入未知人员 #${target.index}") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    target.alignedBitmap?.let { bmp ->
+                        if (!bmp.isRecycled) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "待入库人脸",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(104.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = personName,
+                        onValueChange = { personName = it },
+                        label = { Text("请输入姓名") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.quickEnrollGroupFace(target, personName)
+                        enrollingFace = null
+                    },
+                    enabled = personName.isNotBlank()
+                ) {
+                    Text("保存入库")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { enrollingFace = null }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 
@@ -654,7 +755,10 @@ private fun AnnotatedGroupPhotoCard(
 }
 
 @Composable
-private fun GroupFaceRow(item: GroupFaceItem) {
+private fun GroupFaceRow(
+    item: GroupFaceItem,
+    onQuickEnroll: () -> Unit
+) {
     val (accent, _) = conclusionColor(item.conclusion)
     ElevatedCard(
         shape = RoundedCornerShape(16.dp),
@@ -667,19 +771,31 @@ private fun GroupFaceRow(item: GroupFaceItem) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "#${item.index}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+            val thumb = item.alignedBitmap
+            if (thumb != null && !thumb.isRecycled) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = "#${item.index}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(10.dp))
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "#${item.index}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
             }
 
             Column(
@@ -687,7 +803,7 @@ private fun GroupFaceRow(item: GroupFaceItem) {
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = item.matchedFace?.name ?: "未知人员",
+                    text = "#${item.index} ${item.matchedFace?.name ?: "未知人员"}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -707,7 +823,23 @@ private fun GroupFaceRow(item: GroupFaceItem) {
                 }
             }
 
-            ConclusionBadge(conclusion = item.conclusion)
+            if (item.matchedFace == null && item.alignedBitmap != null && item.encoding != null) {
+                FilledTonalButton(
+                    onClick = onQuickEnroll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PersonAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("一键入库", style = MaterialTheme.typography.labelMedium)
+                }
+            } else {
+                ConclusionBadge(conclusion = item.conclusion)
+            }
         }
     }
 }

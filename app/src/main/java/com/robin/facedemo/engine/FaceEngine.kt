@@ -13,6 +13,7 @@ data class ExtractedGroupFace(
     val box: NormalizedRect,
     val encoding: FloatArray,
     val attributes: FaceAttributes? = null,
+    val alignedBitmap: Bitmap? = null,
     val warnings: List<String> = emptyList()
 )
 

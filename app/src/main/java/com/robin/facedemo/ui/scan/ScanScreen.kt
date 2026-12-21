@@ -15,6 +15,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -67,7 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -213,13 +216,12 @@ fun ScanScreen(
                                         val prevClean = latestCleanFrame.getAndSet(upright)
                                         prevClean?.recycle()
 
-                                        if (livenessActiveRef.get()) {
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastLivenessSampleMs.get() >= 180L) {
-                                                lastLivenessSampleMs.set(now)
-                                                val copy = upright.copy(Bitmap.Config.ARGB_8888, false)
-                                                viewModel.onLiveFrameForLiveness(copy)
-                                            }
+                                        val now = System.currentTimeMillis()
+                                        val intervalMs = if (livenessActiveRef.get()) 160L else 220L
+                                        if (now - lastLivenessSampleMs.get() >= intervalMs) {
+                                            lastLivenessSampleMs.set(now)
+                                            val copy = upright.copy(Bitmap.Config.ARGB_8888, false)
+                                            viewModel.onLiveTrackingFrame(copy)
                                         }
 
                                         val filter = activeFilterRef.get()
@@ -267,6 +269,14 @@ fun ScanScreen(
                             )
                         }
                     }
+                }
+
+                // 实时人脸追踪四角取景框（按 PreviewView FILL_CENTER 坐标精准映射）
+                state.trackedFace?.let { tracked ->
+                    FaceTrackingOverlayCanvas(
+                        tracked = tracked,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             } else {
                 Column(
@@ -636,4 +646,43 @@ private fun imageProxyToUprightBitmap(
         raw.recycle()
     }
     return transformed
+}
+
+@Composable
+private fun FaceTrackingOverlayCanvas(
+    tracked: TrackedFaceOverlay,
+    modifier: Modifier = Modifier
+) {
+    val frameW = tracked.frameWidth.coerceAtLeast(1).toFloat()
+    val frameH = tracked.frameHeight.coerceAtLeast(1).toFloat()
+    val accent = if (tracked.isGoodPose) Color(0xFF22C55E) else Color(0xFFF59E0B)
+
+    Canvas(modifier = modifier) {
+        val scale = maxOf(size.width / frameW, size.height / frameH)
+        val offsetX = (size.width - frameW * scale) / 2f
+        val offsetY = (size.height - frameH * scale) / 2f
+
+        val left = (tracked.box.left * frameW * scale + offsetX).coerceIn(0f, size.width)
+        val top = (tracked.box.top * frameH * scale + offsetY).coerceIn(0f, size.height)
+        val right = (tracked.box.right * frameW * scale + offsetX).coerceIn(0f, size.width)
+        val bottom = (tracked.box.bottom * frameH * scale + offsetY).coerceIn(0f, size.height)
+
+        val boxW = (right - left).coerceAtLeast(24f)
+        val boxH = (bottom - top).coerceAtLeast(24f)
+        val cornerLen = (minOf(boxW, boxH) * 0.22f).coerceIn(18.dp.toPx(), 42.dp.toPx())
+        val strokePx = 3.2.dp.toPx()
+
+        // Top-left bracket
+        drawLine(accent, Offset(left, top + cornerLen), Offset(left, top), strokePx, StrokeCap.Round)
+        drawLine(accent, Offset(left, top), Offset(left + cornerLen, top), strokePx, StrokeCap.Round)
+        // Top-right bracket
+        drawLine(accent, Offset(right - cornerLen, top), Offset(right, top), strokePx, StrokeCap.Round)
+        drawLine(accent, Offset(right, top), Offset(right, top + cornerLen), strokePx, StrokeCap.Round)
+        // Bottom-left bracket
+        drawLine(accent, Offset(left, bottom - cornerLen), Offset(left, bottom), strokePx, StrokeCap.Round)
+        drawLine(accent, Offset(left, bottom), Offset(left + cornerLen, bottom), strokePx, StrokeCap.Round)
+        // Bottom-right bracket
+        drawLine(accent, Offset(right - cornerLen, bottom), Offset(right, bottom), strokePx, StrokeCap.Round)
+        drawLine(accent, Offset(right, bottom), Offset(right, bottom - cornerLen), strokePx, StrokeCap.Round)
+    }
 }

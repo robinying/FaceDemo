@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.robin.facedemo.data.local.AppSettingsStore
 import com.robin.facedemo.data.local.FaceStorage
 import com.robin.facedemo.data.local.db.FaceDatabase
 import com.robin.facedemo.data.repository.FaceRepositoryImpl
@@ -15,6 +16,7 @@ import com.robin.facedemo.engine.OnnxInsightFaceEngine
 import com.robin.facedemo.ui.compare.CompareViewModel
 import com.robin.facedemo.ui.list.FaceListViewModel
 import com.robin.facedemo.ui.scan.FaceScanViewModel
+import com.robin.facedemo.ui.settings.SettingsViewModel
 
 fun interface UriDisplayNameResolver {
     fun resolve(uri: Uri): String?
@@ -22,6 +24,8 @@ fun interface UriDisplayNameResolver {
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+
+    val settingsStore: AppSettingsStore by lazy { AppSettingsStore(appContext) }
 
     val faceDatabase: FaceDatabase by lazy { FaceDatabase.create(appContext) }
 
@@ -59,11 +63,19 @@ class AppContainer(context: Context) {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return when {
                 modelClass.isAssignableFrom(CompareViewModel::class.java) ->
-                    CompareViewModel(faceCompareService, faceRepository, uriDisplayNameResolver) as T
+                    CompareViewModel(
+                        appContext = appContext,
+                        compareService = faceCompareService,
+                        faceRepository = faceRepository,
+                        settingsStore = settingsStore,
+                        displayNameResolver = uriDisplayNameResolver
+                    ) as T
                 modelClass.isAssignableFrom(FaceScanViewModel::class.java) ->
-                    FaceScanViewModel(faceRepository, faceEngine, faceCompareService) as T
+                    FaceScanViewModel(faceRepository, faceEngine, faceCompareService, settingsStore) as T
                 modelClass.isAssignableFrom(FaceListViewModel::class.java) ->
                     FaceListViewModel(faceRepository, faceEngine) as T
+                modelClass.isAssignableFrom(SettingsViewModel::class.java) ->
+                    SettingsViewModel(settingsStore, faceRepository) as T
                 else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
             }
         }

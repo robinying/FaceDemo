@@ -146,7 +146,9 @@ class FaceCompareService(
                 distance = bestDist,
                 similarity = sim,
                 conclusion = conclusion,
-                attributes = extracted.attributes
+                attributes = extracted.attributes,
+                alignedBitmap = extracted.alignedBitmap,
+                encoding = extracted.encoding
             )
         }
 
