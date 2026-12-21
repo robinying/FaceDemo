@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.robin.facedemo.di.UriDisplayNameResolver
 import com.robin.facedemo.domain.model.BatchCompareResult
 import com.robin.facedemo.domain.model.CompareResult
+import com.robin.facedemo.domain.model.GroupPhotoResult
+import com.robin.facedemo.domain.repository.FaceRepository
 import com.robin.facedemo.domain.service.FaceCompareService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -15,7 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class CompareMode { PAIR, BATCH }
+enum class CompareMode { PAIR, BATCH, GROUP }
 
 data class CompareUiState(
     val mode: CompareMode = CompareMode.PAIR,
@@ -32,11 +34,17 @@ data class CompareUiState(
     val batchCompleted: Int = 0,
     val batchTotal: Int = 0,
     val batchResult: BatchCompareResult? = null,
-    val batchError: String? = null
+    val batchError: String? = null,
+    // Group Photo
+    val groupPhotoUri: Uri? = null,
+    val isAnalyzingGroup: Boolean = false,
+    val groupResult: GroupPhotoResult? = null,
+    val groupError: String? = null
 )
 
 class CompareViewModel(
     private val compareService: FaceCompareService,
+    private val faceRepository: FaceRepository,
     private val displayNameResolver: UriDisplayNameResolver
 ) : ViewModel() {
 
@@ -141,5 +149,32 @@ class CompareViewModel(
 
     fun cancelBatch() {
         batchJob?.cancel()
+    }
+
+    fun setGroupPhotoUri(uri: Uri?) {
+        _uiState.update {
+            it.copy(groupPhotoUri = uri, groupResult = null, groupError = null)
+        }
+    }
+
+    fun analyzeGroupPhoto() {
+        val uri = _uiState.value.groupPhotoUri ?: return
+        if (_uiState.value.isAnalyzingGroup) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAnalyzingGroup = true, groupResult = null, groupError = null) }
+            try {
+                val enrolled = faceRepository.getAllFaces()
+                val result = compareService.analyzeGroupPhoto(uri, enrolled)
+                _uiState.update { it.copy(isAnalyzingGroup = false, groupResult = result) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAnalyzingGroup = false,
+                        groupError = e.message ?: "合照识别失败"
+                    )
+                }
+            }
+        }
     }
 }

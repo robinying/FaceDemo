@@ -37,8 +37,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,11 +78,15 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.robin.facedemo.ui.components.AttributeChip
 import com.robin.facedemo.ui.components.ConclusionBadge
+import com.robin.facedemo.ui.components.WarningBanner
 import com.robin.facedemo.ui.components.conclusionColor
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
@@ -116,6 +122,8 @@ fun ScanScreen(
     val latestCleanFrame = remember { AtomicReference<Bitmap?>(null) }
     val activeFilterRef = remember { AtomicReference(CameraFilterType.NONE) }
     val useFrontRef = remember { AtomicReference(true) }
+    val livenessActiveRef = remember { AtomicBoolean(false) }
+    val lastLivenessSampleMs = remember { AtomicLong(0L) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     LaunchedEffect(state.selectedFilter) {
@@ -127,6 +135,10 @@ fun ScanScreen(
 
     LaunchedEffect(state.useFrontCamera) {
         useFrontRef.set(state.useFrontCamera)
+    }
+
+    LaunchedEffect(state.livenessState.isActive) {
+        livenessActiveRef.set(state.livenessState.isActive)
     }
 
     LaunchedEffect(hasCameraPermission) {
@@ -198,9 +210,17 @@ fun ScanScreen(
                                             imageProxy = imageProxy,
                                             mirrorHorizontally = useFrontRef.get()
                                         )
-                                        // 保存最新无滤镜原帧供 ML Kit + ONNX 录入/识别
                                         val prevClean = latestCleanFrame.getAndSet(upright)
                                         prevClean?.recycle()
+
+                                        if (livenessActiveRef.get()) {
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastLivenessSampleMs.get() >= 180L) {
+                                                lastLivenessSampleMs.set(now)
+                                                val copy = upright.copy(Bitmap.Config.ARGB_8888, false)
+                                                viewModel.onLiveFrameForLiveness(copy)
+                                            }
+                                        }
 
                                         val filter = activeFilterRef.get()
                                         if (filter != CameraFilterType.NONE) {
@@ -236,7 +256,6 @@ fun ScanScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // 开启非原图滤镜时，在 PreviewView 上层叠加实时滤镜画面
                 if (state.selectedFilter != CameraFilterType.NONE) {
                     filteredOverlayBitmap?.let { bmp ->
                         if (!bmp.isRecycled) {
@@ -274,57 +293,82 @@ fun ScanScreen(
                 }
             }
 
-            // 顶部悬浮状态胶囊 + 前后摄切换按钮
-            Row(
+            // 顶部悬浮状态胶囊 + 活体引导条 + 前后摄切换
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(top = 12.dp, start = 16.dp, end = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.weight(1f, fill = false)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        color = if (state.livenessState.isActive) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f, fill = false)
                     ) {
-                        if (state.isBusy) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (state.isBusy || state.livenessState.isActive) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            }
+                            Text(
+                                text = state.statusMessage,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (state.livenessState.isActive) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            if (state.livenessState.isActive) {
+                                IconButton(
+                                    onClick = { viewModel.cancelLiveness() },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "取消活体检测",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = state.statusMessage,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
                     }
-                }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                    shape = CircleShape
-                ) {
-                    IconButton(
-                        onClick = { viewModel.toggleCameraLens() },
-                        enabled = hasCameraPermission
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                        shape = CircleShape
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cameraswitch,
-                            contentDescription = "切换前后摄像头",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
+                        IconButton(
+                            onClick = { viewModel.toggleCameraLens() },
+                            enabled = hasCameraPermission
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cameraswitch,
+                                contentDescription = "切换前后摄像头",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
 
-            // 底部控制面板与结果卡片
+            // 底部控制面板与识别结果卡片（含性别/年龄属性徽章）
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -333,19 +377,19 @@ fun ScanScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 state.matchResult?.let { match ->
-                    match.matchedFace?.let { matched ->
-                        val (accent, _) = conclusionColor(match.conclusion)
-                        ElevatedCard(
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth()
+                    val (accent, _) = conclusionColor(match.conclusion)
+                    ElevatedCard(
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
+                            match.matchedFace?.let { matched ->
                                 AsyncImage(
                                     model = File(matched.imagePath),
                                     contentDescription = matched.name,
@@ -354,12 +398,17 @@ fun ScanScreen(
                                         .size(54.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = matched.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = match.matchedFace?.name ?: "未知人员",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (match.matchedFace != null) {
                                     Text(
                                         text = String.format(
                                             Locale.US,
@@ -371,8 +420,11 @@ fun ScanScreen(
                                         color = accent
                                     )
                                 }
-                                ConclusionBadge(conclusion = match.conclusion)
+                                match.attributes?.let { attrs ->
+                                    AttributeChip(attributes = attrs)
+                                }
                             }
+                            ConclusionBadge(conclusion = match.conclusion)
                         }
                     }
                 }
@@ -392,6 +444,20 @@ fun ScanScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp)
                         ) {
+                            item {
+                                FilterChip(
+                                    selected = state.livenessEnabled,
+                                    onClick = { viewModel.toggleLivenessEnabled() },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VerifiedUser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text("活体校验") }
+                                )
+                            }
                             items(CameraFilterType.entries) { filter ->
                                 FilterChip(
                                     selected = state.selectedFilter == filter,
@@ -416,7 +482,7 @@ fun ScanScreen(
                                         viewModel.setStatus("尚未获取到相机画面，请稍候")
                                     }
                                 },
-                                enabled = !state.isBusy && hasCameraPermission,
+                                enabled = !state.isBusy && !state.livenessState.isActive && hasCameraPermission,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
@@ -429,14 +495,18 @@ fun ScanScreen(
 
                             Button(
                                 onClick = {
-                                    val snapshot = copyLatestFrame(latestCleanFrame)
-                                    if (snapshot != null) {
-                                        viewModel.recognizeFromFrame(snapshot)
+                                    if (state.livenessEnabled) {
+                                        viewModel.startLivenessForRecognition()
                                     } else {
-                                        viewModel.setStatus("尚未获取到相机画面，请稍候")
+                                        val snapshot = copyLatestFrame(latestCleanFrame)
+                                        if (snapshot != null) {
+                                            viewModel.recognizeFromFrame(snapshot)
+                                        } else {
+                                            viewModel.setStatus("尚未获取到相机画面，请稍候")
+                                        }
                                     }
                                 },
-                                enabled = !state.isBusy && hasCameraPermission,
+                                enabled = !state.isBusy && !state.livenessState.isActive && hasCameraPermission,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
@@ -444,7 +514,7 @@ fun ScanScreen(
                             ) {
                                 Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("立即识别")
+                                Text(if (state.livenessEnabled) "活体识别" else "立即识别")
                             }
                         }
                     }
@@ -495,6 +565,44 @@ fun ScanScreen(
                     }
                 ) {
                     Text("取消")
+                }
+            }
+        )
+    }
+
+    state.pendingQualityOverride?.let { override ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissQualityOverride() },
+            title = { Text("人脸质量未达标") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Image(
+                        bitmap = override.alignedBitmap.asImageBitmap(),
+                        contentDescription = "待录入人脸",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(104.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                    WarningBanner(warnings = override.quality.issues)
+                    Text(
+                        text = "建议重新正视镜头拍摄以获得更高识别准确率，或选择强制保存。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.dismissQualityOverride() }) {
+                    Text("重新拍摄")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.confirmQualityOverride() }) {
+                    Text("仍要保存")
                 }
             }
         )

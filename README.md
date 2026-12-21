@@ -6,17 +6,20 @@
 
 ## 核心特性
 
-### 1. 端侧离线人脸比对（1 对 1 / 1 对多批量）
-- **1 对 1 照片比对**：相册选图（`PickVisualMedia`，无需额外存储权限），自动完成 EXIF 旋转纠偏、大图降采样（长边 `≤ 1280px`）、5 点关键点 Umeyama 仿射对齐（`112×112`）与 512 维特征提取，展示动画圆形相似度仪表盘、余弦距离及语义色结论徽章。
+### 1. 端侧离线人脸比对（1 对 1 / 1 对多批量 / 合照全员标注）
+- **1 对 1 照片比对**：相册选图（`PickVisualMedia`，无需额外存储权限），自动完成 EXIF 旋转纠偏、大图降采样（长边 `≤ 1280px`）、5 点关键点 Umeyama 仿射对齐（`112×112`）与 512 维特征提取，展示动画圆形相似度仪表盘、性别标签、余弦距离及语义色结论徽章。
 - **1 对多批量比对**：源图仅编码一次，单张目标图异常（无人脸/坏图）不中断整批，实时进度条与取消支持，结果按相似度降序排行。
+- **合照多人脸标注**：一次检测合照中的所有成员并逐一与本地 Room 人脸库比对，在原图上绘制彩色人脸框与 `#1 姓名` 悬浮标签，下方列表展示每位成员的相似度、结论与性别属性。
 - **评分体系**：采用余弦距离 + Sigmoid 评分曲线（默认 `threshold = 0.65`、`steepness = 6.0`）：
   - `≥ 80%`：高度疑似为同一人
   - `50% ~ 79.9%`：疑似为同一人
   - `< 50%`：疑似不同人
 
-### 2. 相机实时录入与免训练 1:N 识别
-- 告别传统 LBPH 手动训练流程：录入即落盘 `112×112` 对齐图，并将 512 维特征向量以 `BLOB`（2048B）存入 **Room 数据库**，录入后立即用于 1:N 检索；基于 Room `Flow` 响应式查询，录入后人脸库页毫秒级自动同步。
-- 基于 **CameraX 1.4.1** 实现全屏无黑边沉浸预览与前后摄像头一键切换，内置纯 Kotlin 实时滤镜引擎（零 OpenCV 依赖）：**原图 / 赛璐璐卡通 / 素描 / 油画 / 复古**。
+### 2. 相机实时录入、质量拦截与活体防伪识别
+- **免训练 1:N 识别**：录入即落盘 `112×112` 对齐图并将 512 维特征向量以 `BLOB`（2048B）存入 **Room 数据库**，录入后立即用于 1:N 检索；基于 Room `Flow` 响应式查询，人脸库页毫秒级自动同步。
+- **录入质量检测**：基于 ML Kit 欧拉角（Yaw / Pitch / Roll）、双眼睁开概率与 4 邻域拉普拉斯方差清晰度，自动拦截侧脸、闭眼与模糊画面并弹窗提示（支持重拍或强制保存）。
+- **动作活体防伪**：支持开启「活体校验」开关，识别前随机发起眨眼 / 摇头 / 微笑动作校验，通过后自动触发 1:N 识别并展示性别标签与匹配结果。
+- **CameraX + 纯 Kotlin 实时滤镜**：基于 **CameraX 1.4.1** 实现全屏无黑边沉浸预览与前后摄像头一键切换，内置零 OpenCV 依赖的 5 种实时滤镜：**原图 / 赛璐璐卡通 / 素描 / 油画 / 复古**。
 
 ### 3. 本地人脸库管理（Room 数据库）
 - 2 列 Material 3 卡片网格（Coil 异步加载，无主线程解码卡顿），标题实时统计人数与样本数，卡片标注 `512D` 特征状态。
@@ -25,7 +28,7 @@
 ### 4. 现代 Android 工程化特性
 - **Jetpack Compose + Material 3**：单 Activity（`MainActivity`）+ 底部三 Tab 导航 + 浅色/深色模式 + Edge-to-Edge 沉浸式状态栏 + 定制 Adaptive Icon（含 Android 13+ Monochrome 单色主题图标）。
 - **16 KB 页面大小全面兼容**：全部 6 个 `arm64-v8a` 原生 `.so` 库均通过 ELF `PT_LOAD` 16 KB 对齐校验。
-- **极致轻量化包体**：全面移除 OpenCV + FP16 权重量化模型（6.51 MB，与 FP32 最大余弦距离误差 `< 0.00002`）+ `.so` 压缩 + R8 混淆资源裁剪，Release APK 仅 **~26.2 MB**。
+- **极致轻量化包体**：全面移除 OpenCV + FP16 权重量化模型（`w600k_mbf.onnx` 6.51 MB + `genderage.onnx` 0.65 MB）+ `.so` 压缩 + R8 混淆资源裁剪，Release APK 仅 **~27 MB**。
 - **高可测试架构**：`AppContainer` 轻量依赖注入 + 纯 `ViewModel` 构造函数注入 + 应用启动后台静默预热 ONNX 会话，消除首次比对冷启动等待。
 
 ---
@@ -47,7 +50,7 @@ flowchart LR
 | 语言与 UI | Kotlin `2.0.21`、Jetpack Compose (BOM `2024.12.01`)、Material 3、Navigation Compose、Coil |
 | 人脸检测与关键点 | Google ML Kit Face Detection (`16.1.7`, bundled 离线版) |
 | 人脸对齐 | 纯 Kotlin 4 自由度 2D 相似变换（Umeyama 闭式解）+ 缺省外扩 15% 兜底 |
-| 特征提取 | ONNX Runtime Android (`1.24.3`) + InsightFace `w600k_mbf.onnx`（FP16 权重，512 维） |
+| 特征提取与属性 | ONNX Runtime Android (`1.24.3`) + InsightFace `w600k_mbf.onnx`（FP16，512 维）+ `genderage.onnx`（FP16，性别） |
 | 实时相机与滤镜 | CameraX (`1.4.1`, `PreviewView` + `ImageAnalysis`) + 纯 Kotlin `CameraFilterProcessor`（零 OpenCV 依赖） |
 | 本地持久化 | Room (`2.6.1` + KSP `2.0.21-1.0.28`，`PersonEntity` + `FaceSampleEntity` `BLOB` 向量存储) |
 | 系统兼容 | `minSdk = 28` / `targetSdk = 36` / `arm64-v8a` / **16 KB Page Size Ready** |
@@ -58,21 +61,25 @@ flowchart LR
 
 ```text
 app/src/main/
-├── assets/models/w600k_mbf.onnx            # ArcFace MobileFaceNet FP16 模型 (~6.5MB)
+├── assets/models/
+│   ├── w600k_mbf.onnx                      # ArcFace MobileFaceNet FP16 模型 (~6.5MB)
+│   └── genderage.onnx                      # InsightFace 性别属性 FP16 模型 (~0.65MB)
 └── java/com/robin/facedemo/
     ├── FaceDemoApplication.kt              # 应用入口 & 后台 ONNX 模型静默预热
     ├── di/AppContainer.kt                  # 轻量依赖注入容器与 ViewModelFactory
     ├── engine/                             # 端侧推理引擎层
     │   ├── FaceEngine.kt
     │   ├── ImageDecoder.kt                 # Android ImageDecoder + BitmapFactory 回退
-    │   ├── MlKitFaceDetector.kt            # ML Kit 检测 + 5 点地标提取
+    │   ├── MlKitFaceDetector.kt            # ML Kit 检测、5 点地标、欧拉角与分类概率
     │   ├── FaceAligner.kt                  # 纯 Kotlin 112x112 仿射对齐
-    │   └── OnnxInsightFaceEngine.kt        # ONNX Runtime 推理与 L2 归一化
+    │   ├── FaceQualityEvaluator.kt         # 姿态 / 闭眼 / 拉普拉斯清晰度质量评估
+    │   ├── GenderAgeEngine.kt              # genderage.onnx FP16 性别推理引擎
+    │   └── OnnxInsightFaceEngine.kt        # ONNX Runtime 推理、多人脸提取与活体观测
     ├── domain/                             # 纯 Kotlin 领域层（可独立 JVM 单测）
-    │   ├── model/                          # Face / CompareConfig / CompareResult / Conclusion
+    │   ├── model/                          # Face / CompareConfig / CompareResult / GroupPhotoResult / FaceQualityReport
     │   ├── exception/                      # FaceCompareException 体系
     │   ├── repository/                     # FaceRepository 接口
-    │   └── service/                        # Scoring / FaceCompareService
+    │   └── service/                        # Scoring / FaceCompareService / LivenessVerifier
     ├── data/                               # 本地持久化层
     │   ├── local/
     │   │   ├── FaceStorage.kt              # 112x112 缩略图文件存取 & 旧版数据兼容读取

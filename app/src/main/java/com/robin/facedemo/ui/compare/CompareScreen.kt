@@ -4,11 +4,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,10 +19,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,19 +58,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.robin.facedemo.domain.model.BatchCompareItem
+import com.robin.facedemo.domain.model.GroupFaceItem
+import com.robin.facedemo.domain.model.GroupPhotoResult
+import com.robin.facedemo.ui.components.AttributeChip
 import com.robin.facedemo.ui.components.ConclusionBadge
 import com.robin.facedemo.ui.components.SimilarityGauge
 import com.robin.facedemo.ui.components.WarningBanner
 import com.robin.facedemo.ui.components.conclusionColor
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,20 +116,27 @@ fun CompareScreen(
                 SegmentedButton(
                     selected = state.mode == CompareMode.PAIR,
                     onClick = { viewModel.setMode(CompareMode.PAIR) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    label = { Text("1 对 1 比对") }
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                    label = { Text("1 对 1") }
                 )
                 SegmentedButton(
                     selected = state.mode == CompareMode.BATCH,
                     onClick = { viewModel.setMode(CompareMode.BATCH) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    label = { Text("1 对多批量") }
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                    label = { Text("1 对多") }
+                )
+                SegmentedButton(
+                    selected = state.mode == CompareMode.GROUP,
+                    onClick = { viewModel.setMode(CompareMode.GROUP) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                    label = { Text("合照标注") }
                 )
             }
 
             when (state.mode) {
                 CompareMode.PAIR -> PairCompareContent(state = state, viewModel = viewModel)
                 CompareMode.BATCH -> BatchCompareContent(state = state, viewModel = viewModel)
+                CompareMode.GROUP -> GroupPhotoContent(state = state, viewModel = viewModel)
             }
         }
     }
@@ -210,6 +231,21 @@ private fun PairCompareContent(
                         conclusion = res.conclusion
                     )
                     ConclusionBadge(conclusion = res.conclusion)
+
+                    if (res.sourceAttributes != null || res.targetAttributes != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                        ) {
+                            res.sourceAttributes?.let {
+                                AttributeChip(attributes = it, prefix = "A")
+                            }
+                            res.targetAttributes?.let {
+                                AttributeChip(attributes = it, prefix = "B")
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -226,7 +262,7 @@ private fun PairCompareContent(
                         )
                         MetricChip(
                             title = "模型引擎",
-                            value = "ArcFace MBF"
+                            value = "ArcFace FP16"
                         )
                     }
                     if (res.warnings.isNotEmpty()) {
@@ -387,15 +423,291 @@ private fun BatchCompareContent(
             }
             item {
                 val successCount = batch.items.count { it.isSuccess }
-                Text(
-                    text = "比对排行榜（成功 $successCount / ${batch.items.size}）",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "比对排行榜（成功 $successCount / ${batch.items.size}）",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    batch.sourceAttributes?.let {
+                        AttributeChip(attributes = it, prefix = "源图")
+                    }
+                }
             }
             itemsIndexed(batch.items, key = { idx, item -> "${idx}_${item.targetUriString}" }) { index, item ->
                 BatchResultRow(rank = index + 1, item = item)
             }
+        }
+    }
+}
+
+@Composable
+private fun GroupPhotoContent(
+    state: CompareUiState,
+    viewModel: CompareViewModel
+) {
+    val groupPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) viewModel.setGroupPhotoUri(uri) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            if (state.groupPhotoUri == null) {
+                ElevatedCard(
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .clickable {
+                            groupPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                shape = RoundedCornerShape(18.dp)
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("选择多人合照照片", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "自动标注每位成员姓名、相似度与性别",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                AnnotatedGroupPhotoCard(
+                    photoUri = state.groupPhotoUri,
+                    result = state.groupResult,
+                    onPickAnother = {
+                        groupPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                )
+            }
+        }
+
+        item {
+            Button(
+                onClick = { viewModel.analyzeGroupPhoto() },
+                enabled = state.groupPhotoUri != null && !state.isAnalyzingGroup,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                if (state.isAnalyzingGroup) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.5.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("正在逐一识别合照中的人脸…")
+                } else {
+                    Icon(Icons.Rounded.Groups, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("开始合照全员标注")
+                }
+            }
+        }
+
+        state.groupError?.let { err ->
+            item { ErrorCard(message = err) }
+        }
+
+        state.groupResult?.let { res ->
+            if (res.warnings.isNotEmpty()) {
+                item { WarningBanner(warnings = res.warnings) }
+            }
+            item {
+                val matchedCount = res.faces.count { it.matchedFace != null }
+                Text(
+                    text = "检测到 ${res.faces.size} 张人脸（已识别 $matchedCount 人）",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+            items(res.faces, key = { it.index }) { faceItem ->
+                GroupFaceRow(item = faceItem)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnnotatedGroupPhotoCard(
+    photoUri: Uri,
+    result: GroupPhotoResult?,
+    onPickAnother: () -> Unit
+) {
+    val ratio = if (result != null && result.imageWidth > 0 && result.imageHeight > 0) {
+        (result.imageWidth.toFloat() / result.imageHeight.toFloat()).coerceIn(0.6f, 1.9f)
+    } else {
+        1.33f
+    }
+
+    ElevatedCard(
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(ratio)
+                .background(Color.Black)
+                .clickable(onClick = onPickAnother)
+        ) {
+            val boxWidthPx = constraints.maxWidth.toFloat()
+            val boxHeightPx = constraints.maxHeight.toFloat()
+
+            AsyncImage(
+                model = photoUri,
+                contentDescription = "合照",
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (result != null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    result.faces.forEach { item ->
+                        val color = if (item.matchedFace != null) Color(0xFF22C55E) else Color(0xFFF59E0B)
+                        val left = item.box.left * size.width
+                        val top = item.box.top * size.height
+                        val width = (item.box.right - item.box.left) * size.width
+                        val height = (item.box.bottom - item.box.top) * size.height
+                        drawRoundRect(
+                            color = color,
+                            topLeft = Offset(left, top),
+                            size = Size(width, height),
+                            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                            style = Stroke(width = 2.5.dp.toPx())
+                        )
+                    }
+                }
+
+                result.faces.forEach { item ->
+                    val labelColor = if (item.matchedFace != null) Color(0xFF15803D) else Color(0xFFB45309)
+                    val tagText = if (item.matchedFace != null) {
+                        "#${item.index} ${item.matchedFace.name}"
+                    } else {
+                        "#${item.index} 未知"
+                    }
+                    val xPx = (item.box.left * boxWidthPx).roundToInt().coerceIn(0, (boxWidthPx * 0.72f).roundToInt())
+                    val yPx = ((item.box.top * boxHeightPx) - 56f).roundToInt().coerceAtLeast(4)
+
+                    Surface(
+                        color = labelColor.copy(alpha = 0.9f),
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.offset { IntOffset(xPx, yPx) }
+                    ) {
+                        Text(
+                            text = tagText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "点击更换合照",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupFaceRow(item: GroupFaceItem) {
+    val (accent, _) = conclusionColor(item.conclusion)
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "#${item.index}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.matchedFace?.name ?: "未知人员",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item.attributes?.let { AttributeChip(attributes = it) }
+                    if (item.matchedFace != null) {
+                        Text(
+                            text = String.format(Locale.US, "相似度 %.1f%%", item.similarity),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = accent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            ConclusionBadge(conclusion = item.conclusion)
         }
     }
 }
@@ -469,12 +781,18 @@ private fun BatchResultRow(
                         )
                         ConclusionBadge(conclusion = item.conclusion)
                     }
-                    item.distance?.let { dist ->
-                        Text(
-                            text = String.format(Locale.US, "余弦距离 %.4f", dist),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item.attributes?.let { AttributeChip(attributes = it) }
+                        item.distance?.let { dist ->
+                            Text(
+                                text = String.format(Locale.US, "距离 %.3f", dist),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 } else {
                     Text(

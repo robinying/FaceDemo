@@ -59,7 +59,7 @@ class AppContainer(context: Context) {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return when {
                 modelClass.isAssignableFrom(CompareViewModel::class.java) ->
-                    CompareViewModel(faceCompareService, uriDisplayNameResolver) as T
+                    CompareViewModel(faceCompareService, faceRepository, uriDisplayNameResolver) as T
                 modelClass.isAssignableFrom(FaceScanViewModel::class.java) ->
                     FaceScanViewModel(faceRepository, faceEngine, faceCompareService) as T
                 modelClass.isAssignableFrom(FaceListViewModel::class.java) ->

@@ -9,6 +9,8 @@ import android.net.Uri
 import android.util.Log
 import com.robin.facedemo.domain.exception.FaceCompareException
 import com.robin.facedemo.domain.model.FaceExtractionResult
+import com.robin.facedemo.domain.model.NormalizedRect
+import com.robin.facedemo.domain.service.LivenessObservation
 import com.robin.facedemo.domain.service.Scoring
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -20,7 +22,7 @@ import java.nio.FloatBuffer
 import kotlin.math.min
 
 /**
- * 基于 ML Kit + 纯 Kotlin 对齐 + ONNX Runtime (w600k_mbf.onnx) 的端侧人脸特征提取引擎。
+ * 基于 ML Kit + 纯 Kotlin 对齐 + ONNX Runtime (w600k_mbf.onnx + genderage.onnx) 的端侧人脸分析引擎。
  */
 class OnnxInsightFaceEngine(
     private val context: Context,
@@ -36,6 +38,7 @@ class OnnxInsightFaceEngine(
     }
 
     private val detector = MlKitFaceDetector()
+    internal val genderAgeEngine = GenderAgeEngine(context)
     private val initMutex = Mutex()
 
     @Volatile
@@ -80,10 +83,8 @@ class OnnxInsightFaceEngine(
 
     private fun ensureModelFileCopied(): File {
         val modelDir = File(context.filesDir, "models").apply { if (!exists()) mkdirs() }
-        // 清理旧版 FP32 缓存文件
         File(modelDir, "w600k_mbf.onnx").takeIf { it.exists() }?.delete()
         val outFile = File(modelDir, MODEL_FILE_NAME)
-        // FP16 模型约 6.5MB，校验完整落盘避免重复拷贝
         if (outFile.exists() && outFile.length() > 5_000_000L) {
             return outFile
         }
@@ -102,6 +103,7 @@ class OnnxInsightFaceEngine(
     override suspend fun warmup() = withContext(Dispatchers.IO) {
         try {
             getOrCreateSession()
+            genderAgeEngine.warmup()
         } catch (e: Exception) {
             Log.w(TAG, "Background ONNX warmup skipped: ${e.message}")
         }
@@ -140,11 +142,15 @@ class OnnxInsightFaceEngine(
         val aligned = FaceAligner.alignFace(bitmap, detected)
         try {
             val embedding = runInference(aligned)
+            val quality = FaceQualityEvaluator.evaluate(aligned, detected)
+            val attributes = genderAgeEngine.predict(bitmap, detected.boundingBox, detected.pose.roll)
             FaceExtractionResult(
                 encoding = embedding,
                 alignedBitmap = if (returnAlignedBitmap) aligned else null,
                 faceCount = detected.faceCount,
-                warnings = detected.warnings
+                warnings = detected.warnings,
+                attributes = attributes,
+                quality = quality
             )
         } finally {
             if (!returnAlignedBitmap) {
@@ -152,6 +158,60 @@ class OnnxInsightFaceEngine(
             }
         }
     }
+
+    override suspend fun extractAllFromUri(uri: Uri): GroupExtractionResult =
+        withContext(Dispatchers.Default) {
+            val decoded = ImageDecoder.decodeUri(context, uri)
+            try {
+                val imgW = decoded.width.coerceAtLeast(1)
+                val imgH = decoded.height.coerceAtLeast(1)
+                val allDetected = detector.detectAllFaces(decoded)
+                val extracted = allDetected.map { face ->
+                    val aligned = FaceAligner.alignFace(decoded, face)
+                    try {
+                        val emb = runInference(aligned)
+                        val attrs = genderAgeEngine.predict(decoded, face.boundingBox, face.pose.roll)
+                        val box = NormalizedRect(
+                            left = (face.boundingBox.left.toFloat() / imgW).coerceIn(0f, 1f),
+                            top = (face.boundingBox.top.toFloat() / imgH).coerceIn(0f, 1f),
+                            right = (face.boundingBox.right.toFloat() / imgW).coerceIn(0f, 1f),
+                            bottom = (face.boundingBox.bottom.toFloat() / imgH).coerceIn(0f, 1f)
+                        )
+                        ExtractedGroupFace(
+                            box = box,
+                            encoding = emb,
+                            attributes = attrs,
+                            warnings = face.warnings
+                        )
+                    } finally {
+                        aligned.recycle()
+                    }
+                }
+                GroupExtractionResult(
+                    imageWidth = imgW,
+                    imageHeight = imgH,
+                    faces = extracted
+                )
+            } finally {
+                decoded.recycle()
+            }
+        }
+
+    override suspend fun observeLiveFrame(bitmap: Bitmap): LivenessObservation =
+        withContext(Dispatchers.Default) {
+            val detected = detector.detectPrimaryFaceOrNull(bitmap)
+            if (detected == null) {
+                LivenessObservation(facePresent = false)
+            } else {
+                LivenessObservation(
+                    facePresent = true,
+                    pose = detected.pose,
+                    leftEyeOpenProb = detected.leftEyeOpenProb,
+                    rightEyeOpenProb = detected.rightEyeOpenProb,
+                    smilingProb = detected.smilingProb
+                )
+            }
+        }
 
     internal suspend fun runInference(aligned112: Bitmap): FloatArray {
         val (env, session) = getOrCreateSession()
@@ -183,10 +243,6 @@ class OnnxInsightFaceEngine(
         }
     }
 
-    /**
-     * ARGB_8888 Bitmap (112x112) -> RGB NCHW FloatBuffer，归一化至 [-1, 1]。
-     * 注意：InsightFace ArcFace 模型输入为 RGB（非 BGR）。
-     */
     private fun preprocessRgbNchw(bitmap: Bitmap): FloatBuffer {
         val area = INPUT_SIZE * INPUT_SIZE
         val pixels = IntArray(area)
@@ -210,6 +266,10 @@ class OnnxInsightFaceEngine(
     override fun close() {
         try {
             ortSession?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            genderAgeEngine.close()
         } catch (_: Exception) {
         }
         try {

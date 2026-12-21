@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Female
+import androidx.compose.material.icons.rounded.Male
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.robin.facedemo.domain.model.Conclusion
+import com.robin.facedemo.domain.model.FaceAttributes
+import com.robin.facedemo.domain.model.Gender
 import com.robin.facedemo.ui.theme.LocalExtendedColors
 import java.util.Locale
 
@@ -62,6 +66,38 @@ fun ConclusionBadge(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
         )
+    }
+}
+
+@Composable
+fun AttributeChip(
+    attributes: FaceAttributes,
+    prefix: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val icon = if (attributes.gender == Gender.MALE) Icons.Rounded.Male else Icons.Rounded.Female
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = RoundedCornerShape(999.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = attributes.gender.label,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (prefix != null) "$prefix: ${attributes.displayText}" else attributes.displayText,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium
+            )
+        }
     }
 }
 

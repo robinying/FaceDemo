@@ -62,4 +62,21 @@ class OnnxInsightFaceEngineTest {
             engine.close()
         }
     }
+
+    @Test
+    fun testGenderAgeFp16InferenceProducesValidAttributes() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val assetsList = context.assets.list("models")?.toList().orEmpty()
+        assertTrue("Expected genderage.onnx in assets/models", assetsList.contains("genderage.onnx"))
+
+        val gaEngine = GenderAgeEngine(context)
+        val input = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+        try {
+            val attrs = gaEngine.runInference(input)
+            assertTrue(attrs.displayText == "男" || attrs.displayText == "女")
+        } finally {
+            input.recycle()
+            gaEngine.close()
+        }
+    }
 }
