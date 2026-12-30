@@ -1,6 +1,7 @@
 package com.robin.facedemo.ui.compare
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,8 +15,14 @@ import com.robin.facedemo.domain.model.GroupPhotoResult
 import com.robin.facedemo.domain.repository.FaceRepository
 import com.robin.facedemo.domain.service.FaceCompareService
 import com.robin.facedemo.domain.service.Scoring
+import com.robin.facedemo.engine.GroupDisplayMode
 import com.robin.facedemo.engine.GroupPhotoExporter
+import com.robin.facedemo.engine.GroupPhotoMasker
+import com.robin.facedemo.engine.ImageDecoder
+import com.robin.facedemo.engine.MaskPreset
+import com.robin.facedemo.engine.MaskStyle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class CompareMode { PAIR, BATCH, GROUP }
 
@@ -44,12 +52,17 @@ data class CompareUiState(
     val batchTotal: Int = 0,
     val batchResult: BatchCompareResult? = null,
     val batchError: String? = null,
-    // Group Photo
+    // Group Photo & Inline Privacy Masking
     val groupPhotoUri: Uri? = null,
     val isAnalyzingGroup: Boolean = false,
     val isSavingGroupPhoto: Boolean = false,
     val groupResult: GroupPhotoResult? = null,
-    val groupError: String? = null
+    val groupError: String? = null,
+    val groupDisplayMode: GroupDisplayMode = GroupDisplayMode.ANNOTATE,
+    val maskStyle: MaskStyle = MaskStyle.BLUR,
+    val maskedFaceIndices: Set<Int> = emptySet(),
+    val maskedPreviewBitmap: Bitmap? = null,
+    val isRenderingMaskPreview: Boolean = false
 )
 
 class CompareViewModel(
@@ -67,6 +80,9 @@ class CompareViewModel(
     val events: Flow<String> = _events.receiveAsFlow()
 
     private var batchJob: Job? = null
+    private var maskPreviewJob: Job? = null
+    private var cachedGroupPreviewUri: Uri? = null
+    private var cachedGroupPreviewBase: Bitmap? = null
 
     fun setMode(mode: CompareMode) {
         _uiState.update { it.copy(mode = mode) }
@@ -170,9 +186,19 @@ class CompareViewModel(
     }
 
     fun setGroupPhotoUri(uri: Uri?) {
+        maskPreviewJob?.cancel()
         recycleGroupBitmaps(_uiState.value.groupResult)
+        clearCachedPreviewBase()
         _uiState.update {
-            it.copy(groupPhotoUri = uri, groupResult = null, groupError = null)
+            it.copy(
+                groupPhotoUri = uri,
+                groupResult = null,
+                groupError = null,
+                groupDisplayMode = GroupDisplayMode.ANNOTATE,
+                maskedFaceIndices = emptySet(),
+                maskedPreviewBitmap = null,
+                isRenderingMaskPreview = false
+            )
         }
     }
 
@@ -180,14 +206,36 @@ class CompareViewModel(
         val uri = _uiState.value.groupPhotoUri ?: return
         if (_uiState.value.isAnalyzingGroup) return
 
+        maskPreviewJob?.cancel()
         viewModelScope.launch {
             recycleGroupBitmaps(_uiState.value.groupResult)
-            _uiState.update { it.copy(isAnalyzingGroup = true, groupResult = null, groupError = null) }
+            _uiState.update {
+                it.copy(
+                    isAnalyzingGroup = true,
+                    groupResult = null,
+                    groupError = null,
+                    maskedPreviewBitmap = null
+                )
+            }
             try {
                 val config = settingsStore.current.toCompareConfig()
                 val enrolled = faceRepository.getAllFaces()
                 val result = compareService.analyzeGroupPhoto(uri, enrolled, config)
-                _uiState.update { it.copy(isAnalyzingGroup = false, groupResult = result) }
+                val defaultMasked = result.faces
+                    .filter { it.matchedFace == null }
+                    .map { it.index }
+                    .toSet()
+
+                _uiState.update {
+                    it.copy(
+                        isAnalyzingGroup = false,
+                        groupResult = result,
+                        maskedFaceIndices = defaultMasked
+                    )
+                }
+                if (_uiState.value.groupDisplayMode == GroupDisplayMode.MASK) {
+                    refreshMaskPreview()
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -199,8 +247,51 @@ class CompareViewModel(
         }
     }
 
+    fun setGroupDisplayMode(mode: GroupDisplayMode) {
+        if (_uiState.value.groupDisplayMode == mode) return
+        _uiState.update { it.copy(groupDisplayMode = mode) }
+        if (mode == GroupDisplayMode.MASK) {
+            refreshMaskPreview()
+        }
+    }
+
+    fun setMaskStyle(style: MaskStyle) {
+        if (_uiState.value.maskStyle == style) return
+        _uiState.update { it.copy(maskStyle = style) }
+        if (_uiState.value.groupDisplayMode == GroupDisplayMode.MASK) {
+            refreshMaskPreview()
+        }
+    }
+
+    fun applyMaskPreset(preset: MaskPreset) {
+        val result = _uiState.value.groupResult ?: return
+        val nextMasked = when (preset) {
+            MaskPreset.STRANGERS_ONLY -> result.faces.filter { it.matchedFace == null }.map { it.index }.toSet()
+            MaskPreset.ALL -> result.faces.map { it.index }.toSet()
+            MaskPreset.NONE -> emptySet()
+        }
+        _uiState.update { it.copy(maskedFaceIndices = nextMasked) }
+        if (_uiState.value.groupDisplayMode == GroupDisplayMode.MASK) {
+            refreshMaskPreview()
+        }
+    }
+
+    fun toggleFaceMask(faceIndex: Int) {
+        _uiState.update { state ->
+            val next = if (faceIndex in state.maskedFaceIndices) {
+                state.maskedFaceIndices - faceIndex
+            } else {
+                state.maskedFaceIndices + faceIndex
+            }
+            state.copy(maskedFaceIndices = next)
+        }
+        if (_uiState.value.groupDisplayMode == GroupDisplayMode.MASK) {
+            refreshMaskPreview()
+        }
+    }
+
     /**
-     * 将合照中检测到的未知人脸一键录入 Room 人脸库，并立即在当前合照结果中刷新标注。
+     * 将合照中检测到的未知人脸一键录入 Room 人脸库，立即刷新标注并自动取消已入库人员的打码。
      */
     fun quickEnrollGroupFace(item: GroupFaceItem, personName: String) {
         val trimmed = personName.trim()
@@ -217,9 +308,11 @@ class CompareViewModel(
                 val current = _uiState.value.groupResult
                 if (current != null) {
                     val config = settingsStore.current.toCompareConfig()
+                    val newlyMatchedIndices = mutableSetOf<Int>()
                     val updatedFaces = current.faces.map { faceItem ->
                         val itemEmb = faceItem.encoding
                         if (faceItem.index == item.index) {
+                            newlyMatchedIndices.add(faceItem.index)
                             faceItem.copy(
                                 matchedFace = savedFace,
                                 distance = 0f,
@@ -231,6 +324,7 @@ class CompareViewModel(
                             val sim = Scoring.calculateSimilarity(dist, config.threshold, config.steepness)
                             val concl = Scoring.classifyConclusion(sim, config)
                             if (concl != Conclusion.DIFFERENT) {
+                                newlyMatchedIndices.add(faceItem.index)
                                 faceItem.copy(
                                     matchedFace = savedFace,
                                     distance = dist,
@@ -242,13 +336,17 @@ class CompareViewModel(
                             faceItem
                         }
                     }
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        state.copy(
                             groupResult = current.copy(
                                 faces = updatedFaces,
                                 warnings = emptyList()
-                            )
+                            ),
+                            maskedFaceIndices = state.maskedFaceIndices - newlyMatchedIndices
                         )
+                    }
+                    if (_uiState.value.groupDisplayMode == GroupDisplayMode.MASK) {
+                        refreshMaskPreview()
                     }
                 }
                 _events.trySend("已将「$trimmed」录入人脸库")
@@ -258,22 +356,88 @@ class CompareViewModel(
         }
     }
 
-    fun saveAnnotatedGroupPhoto() {
-        val uri = _uiState.value.groupPhotoUri ?: return
-        val result = _uiState.value.groupResult ?: return
-        if (_uiState.value.isSavingGroupPhoto) return
+    fun saveCurrentGroupPhoto() {
+        val state = _uiState.value
+        val uri = state.groupPhotoUri ?: return
+        val result = state.groupResult ?: return
+        if (state.isSavingGroupPhoto) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingGroupPhoto = true) }
             try {
-                GroupPhotoExporter.saveAnnotatedToGallery(appContext, uri, result)
-                _uiState.update { it.copy(isSavingGroupPhoto = false) }
-                _events.trySend("已保存标注合照到相册（Pictures/FaceDemo）")
+                if (state.groupDisplayMode == GroupDisplayMode.MASK) {
+                    GroupPhotoExporter.saveMaskedToGallery(
+                        context = appContext,
+                        photoUri = uri,
+                        result = result,
+                        maskedIndices = state.maskedFaceIndices,
+                        style = state.maskStyle
+                    )
+                    _uiState.update { it.copy(isSavingGroupPhoto = false) }
+                    _events.trySend("已保存隐私打码合照到相册（Pictures/FaceDemo）")
+                } else {
+                    GroupPhotoExporter.saveAnnotatedToGallery(appContext, uri, result)
+                    _uiState.update { it.copy(isSavingGroupPhoto = false) }
+                    _events.trySend("已保存标注合照到相册（Pictures/FaceDemo）")
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSavingGroupPhoto = false) }
                 _events.trySend("保存失败: ${e.message}")
             }
         }
+    }
+
+    private fun refreshMaskPreview() {
+        val state = _uiState.value
+        val uri = state.groupPhotoUri ?: return
+        val result = state.groupResult ?: return
+        val maskedIndices = state.maskedFaceIndices
+        val style = state.maskStyle
+
+        maskPreviewJob?.cancel()
+        maskPreviewJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRenderingMaskPreview = true) }
+            try {
+                val rendered = withContext(Dispatchers.Default) {
+                    val base = getOrDecodePreviewBase(uri)
+                    GroupPhotoMasker.applyMasks(
+                        source = base,
+                        faces = result.faces,
+                        maskedIndices = maskedIndices,
+                        style = style
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        maskedPreviewBitmap = rendered,
+                        isRenderingMaskPreview = false
+                    )
+                }
+            } catch (_: CancellationException) {
+                // Superseded by newer selection
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isRenderingMaskPreview = false) }
+                _events.trySend("打码预览生成失败: ${e.message}")
+            }
+        }
+    }
+
+    private fun getOrDecodePreviewBase(uri: Uri): Bitmap {
+        val cached = cachedGroupPreviewBase
+        if (cachedGroupPreviewUri == uri && cached != null && !cached.isRecycled) {
+            return cached
+        }
+        clearCachedPreviewBase()
+        val decoded = ImageDecoder.decodeUri(appContext, uri, maxSidePx = 960)
+        cachedGroupPreviewUri = uri
+        cachedGroupPreviewBase = decoded
+        return decoded
+    }
+
+    private fun clearCachedPreviewBase() {
+        cachedGroupPreviewBase?.let { if (!it.isRecycled) it.recycle() }
+        cachedGroupPreviewBase = null
+        cachedGroupPreviewUri = null
     }
 
     private fun recycleGroupBitmaps(result: GroupPhotoResult?) {
@@ -284,6 +448,8 @@ class CompareViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        maskPreviewJob?.cancel()
         recycleGroupBitmaps(_uiState.value.groupResult)
+        clearCachedPreviewBase()
     }
 }

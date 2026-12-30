@@ -19,6 +19,22 @@ class ScoringTest {
     }
 
     @Test
+    fun `computeCentroid averages embeddings and normalizes to unit length`() {
+        val v1 = floatArrayOf(1f, 0f)
+        val v2 = floatArrayOf(0f, 1f)
+        val centroid = Scoring.computeCentroid(listOf(v1, v2))
+        val expected = (1.0 / sqrt(2.0)).toFloat()
+        assertEquals(expected, centroid[0], 1e-5f)
+        assertEquals(expected, centroid[1], 1e-5f)
+    }
+
+    @Test
+    fun `hybridPersonDistance blends centroid and nearest and equals exact distance for single sample`() {
+        assertEquals(0.35f, Scoring.hybridPersonDistance(0.35f, 0.35f), 1e-6f)
+        assertEquals(0.6f * 0.4f + 0.4f * 0.2f, Scoring.hybridPersonDistance(0.4f, 0.2f), 1e-6f)
+    }
+
+    @Test
     fun `cosineDistance matches identical and orthogonal vectors`() {
         val v1 = floatArrayOf(1f, 0f, 0f)
         val v2 = floatArrayOf(0f, 1f, 0f)

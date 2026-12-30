@@ -31,7 +31,9 @@ data class FaceSampleEntity(
     @ColumnInfo(typeAffinity = ColumnInfo.BLOB)
     val embedding: ByteArray? = null,
     @ColumnInfo(name = "created_at")
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "quality_score")
+    val qualityScore: Float? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -40,7 +42,8 @@ data class FaceSampleEntity(
             personId == other.personId &&
             imagePath == other.imagePath &&
             (embedding contentEquals other.embedding) &&
-            createdAt == other.createdAt
+            createdAt == other.createdAt &&
+            qualityScore == other.qualityScore
     }
 
     override fun hashCode(): Int {
@@ -49,6 +52,7 @@ data class FaceSampleEntity(
         result = 31 * result + imagePath.hashCode()
         result = 31 * result + (embedding?.contentHashCode() ?: 0)
         result = 31 * result + createdAt.hashCode()
+        result = 31 * result + (qualityScore?.hashCode() ?: 0)
         return result
     }
 }

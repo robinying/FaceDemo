@@ -23,17 +23,25 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.robin.facedemo.domain.model.ThemeMode
 import com.robin.facedemo.domain.model.ThresholdPreset
+import com.robin.facedemo.ui.security.BiometricAuthHelper
+import com.robin.facedemo.ui.security.findFragmentActivity
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -45,9 +53,13 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val settings = state.settings
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
@@ -103,7 +115,7 @@ fun SettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ThresholdPreset.entries.forEach { preset ->
                             FilterChip(
@@ -131,7 +143,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. 外观与主题
+            // 2. 隐私与安全
             ElevatedCard(
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -140,7 +152,114 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "隐私与安全",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "人脸库生物识别锁",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "保护人脸库与人物详情页，支持指纹/锁屏密码验证，退后台超 60 秒自动重锁",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.biometricLockEnabled,
+                            onCheckedChange = { wantEnable ->
+                                val activity = context.findFragmentActivity()
+                                if (activity == null) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("当前页面暂不支持调用系统验证")
+                                    }
+                                    return@Switch
+                                }
+                                if (!BiometricAuthHelper.canAuthenticate(activity)) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("请先在系统设置中配置指纹、人脸或锁屏密码")
+                                    }
+                                    return@Switch
+                                }
+                                BiometricAuthHelper.authenticate(
+                                    activity = activity,
+                                    title = if (wantEnable) "开启人脸库生物识别锁" else "关闭人脸库生物识别锁",
+                                    subtitle = if (wantEnable) "请验证身份以启用人脸库访问保护" else "请验证身份以解除人脸库保护",
+                                    onSuccess = {
+                                        viewModel.setBiometricLockEnabled(wantEnable)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (wantEnable) "已开启人脸库生物识别锁" else "已关闭人脸库生物识别锁"
+                                            )
+                                        }
+                                    },
+                                    onError = { err ->
+                                        scope.launch { snackbarHostState.showSnackbar(err) }
+                                    }
+                                )
+                            }
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "防截屏与后台隐私遮挡",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "开启后禁止系统截屏录屏并隐藏最近任务页预览（FLAG_SECURE）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.screenProtectionEnabled,
+                            onCheckedChange = { viewModel.setScreenProtectionEnabled(it) }
+                        )
+                    }
+
+                    HorizontalDivider()
+                    InfoRow("云备份隔离", "已排除数据库与人脸图片")
+                }
+            }
+
+            // 3. 外观与主题
+            ElevatedCard(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         text = "外观与主题",
@@ -168,7 +287,11 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            ) {
                                 Text(
                                     text = "Material You 动态取色",
                                     style = MaterialTheme.typography.bodyLarge
@@ -188,7 +311,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. 端侧引擎与存储信息
+            // 4. 端侧引擎与存储信息
             ElevatedCard(
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -206,7 +329,7 @@ fun SettingsScreen(
                     InfoRow("识别模型", "InsightFace w600k_mbf (FP16 · 512D)")
                     InfoRow("属性模型", "InsightFace genderage (FP16 · 性别)")
                     InfoRow("推理引擎", "ONNX Runtime 1.24.3 + ML Kit")
-                    InfoRow("本地人脸库", "Room SQLite (${state.personCount} 人 · ${state.sampleCount} 样本)")
+                    InfoRow("本地人脸库", "Room SQLite v2 (${state.personCount} 人 · ${state.sampleCount} 样本)")
                 }
             }
 

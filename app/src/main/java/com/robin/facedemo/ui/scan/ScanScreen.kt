@@ -15,9 +15,11 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,9 +40,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,9 +55,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -75,22 +85,30 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.robin.facedemo.domain.model.FaceMatchResult
+import com.robin.facedemo.domain.service.EnrollmentStep
+import com.robin.facedemo.domain.service.LivenessState
+import com.robin.facedemo.domain.service.LivenessVerifier
+import com.robin.facedemo.domain.service.MultiAngleEnrollmentState
 import com.robin.facedemo.ui.components.AttributeChip
 import com.robin.facedemo.ui.components.ConclusionBadge
 import com.robin.facedemo.ui.components.WarningBanner
 import com.robin.facedemo.ui.components.conclusionColor
+import com.robin.facedemo.ui.theme.LocalExtendedColors
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 @Composable
 fun ScanScreen(
@@ -125,8 +143,8 @@ fun ScanScreen(
     val latestCleanFrame = remember { AtomicReference<Bitmap?>(null) }
     val activeFilterRef = remember { AtomicReference(CameraFilterType.NONE) }
     val useFrontRef = remember { AtomicReference(true) }
-    val livenessActiveRef = remember { AtomicBoolean(false) }
-    val lastLivenessSampleMs = remember { AtomicLong(0L) }
+    val fastSampleActiveRef = remember { AtomicBoolean(false) }
+    val lastLiveSampleMs = remember { AtomicLong(0L) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     LaunchedEffect(state.selectedFilter) {
@@ -140,8 +158,8 @@ fun ScanScreen(
         useFrontRef.set(state.useFrontCamera)
     }
 
-    LaunchedEffect(state.livenessState.isActive) {
-        livenessActiveRef.set(state.livenessState.isActive)
+    LaunchedEffect(state.livenessState.isActive, state.multiAngleState.isActive) {
+        fastSampleActiveRef.set(state.livenessState.isActive || state.multiAngleState.isActive)
     }
 
     LaunchedEffect(hasCameraPermission) {
@@ -173,6 +191,7 @@ fun ScanScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = innerPadding.calculateBottomPadding())
+                // Pure black camera preview letterbox background
                 .background(Color.Black)
         ) {
             if (hasCameraPermission) {
@@ -217,9 +236,9 @@ fun ScanScreen(
                                         prevClean?.recycle()
 
                                         val now = System.currentTimeMillis()
-                                        val intervalMs = if (livenessActiveRef.get()) 160L else 220L
-                                        if (now - lastLivenessSampleMs.get() >= intervalMs) {
-                                            lastLivenessSampleMs.set(now)
+                                        val intervalMs = if (fastSampleActiveRef.get()) 160L else 220L
+                                        if (now - lastLiveSampleMs.get() >= intervalMs) {
+                                            lastLiveSampleMs.set(now)
                                             val copy = upright.copy(Bitmap.Config.ARGB_8888, false)
                                             viewModel.onLiveTrackingFrame(copy)
                                         }
@@ -271,7 +290,6 @@ fun ScanScreen(
                     }
                 }
 
-                // 实时人脸追踪四角取景框（按 PreviewView FILL_CENTER 坐标精准映射）
                 state.trackedFace?.let { tracked ->
                     FaceTrackingOverlayCanvas(
                         tracked = tracked,
@@ -289,12 +307,12 @@ fun ScanScreen(
                     Icon(
                         imageVector = Icons.Rounded.CameraAlt,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.8f),
+                        tint = MaterialTheme.colorScheme.inverseOnSurface,
                         modifier = Modifier.size(56.dp)
                     )
                     Text(
                         text = "需要相机权限以进行实时人脸录入与识别",
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
                         style = MaterialTheme.typography.bodyLarge
                     )
                     Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
@@ -303,7 +321,7 @@ fun ScanScreen(
                 }
             }
 
-            // 顶部悬浮状态胶囊 + 活体引导条 + 前后摄切换
+            // 顶部悬浮状态栏 + 活体/多角度引导卡 + 前后摄切换
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -318,10 +336,10 @@ fun ScanScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Surface(
-                        color = if (state.livenessState.isActive) {
+                        color = if (state.livenessState.isActive || state.multiAngleState.isActive) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
                         } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
                         },
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.weight(1f, fill = false)
@@ -331,37 +349,27 @@ fun ScanScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (state.isBusy || state.livenessState.isActive) {
+                            if (state.isBusy || state.livenessState.isActive || state.isCapturingAngle) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             }
                             Text(
                                 text = state.statusMessage,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (state.livenessState.isActive) {
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (state.livenessState.isActive || state.multiAngleState.isActive) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
                                 }
                             )
-                            if (state.livenessState.isActive) {
-                                IconButton(
-                                    onClick = { viewModel.cancelLiveness() },
-                                    modifier = Modifier.size(22.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "取消活体检测",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
                         }
                     }
 
                     Spacer(modifier = Modifier.width(8.dp))
 
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                         shape = CircleShape
                     ) {
                         IconButton(
@@ -376,9 +384,25 @@ fun ScanScreen(
                         }
                     }
                 }
+
+                if (state.livenessState.isActive) {
+                    LivenessProgressCard(
+                        livenessState = state.livenessState,
+                        onCancel = { viewModel.cancelLiveness() }
+                    )
+                }
+
+                if (state.multiAngleState.isActive && !state.multiAngleState.isReadyToConfirm) {
+                    MultiAngleGuideCard(
+                        enrollmentState = state.multiAngleState,
+                        capturedSamples = state.capturedAngleSamples,
+                        onSkipStep = { viewModel.skipMultiAngleStep() },
+                        onCancel = { viewModel.cancelMultiAngleEnrollment() }
+                    )
+                }
             }
 
-            // 底部控制面板与识别结果卡片（含性别/年龄属性徽章）
+            // 底部控制面板与识别结果卡片（含 Top-3 候选人展开）
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -387,60 +411,11 @@ fun ScanScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 state.matchResult?.let { match ->
-                    val (accent, _) = conclusionColor(match.conclusion)
-                    ElevatedCard(
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            match.matchedFace?.let { matched ->
-                                AsyncImage(
-                                    model = File(matched.imagePath),
-                                    contentDescription = matched.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = match.matchedFace?.name ?: "未知人员",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (match.matchedFace != null) {
-                                    Text(
-                                        text = String.format(
-                                            Locale.US,
-                                            "相似度 %.1f%% · 距离 %.3f",
-                                            match.similarity,
-                                            match.distance
-                                        ),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = accent
-                                    )
-                                }
-                                match.attributes?.let { attrs ->
-                                    AttributeChip(attributes = attrs)
-                                }
-                            }
-                            ConclusionBadge(conclusion = match.conclusion)
-                        }
-                    }
+                    MatchResultWithTopCandidatesCard(match = match)
                 }
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -477,11 +452,16 @@ fun ScanScreen(
                             }
                         }
 
+                        val actionsEnabled = !state.isBusy &&
+                            !state.livenessState.isActive &&
+                            !state.multiAngleState.isActive &&
+                            hasCameraPermission
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            FilledTonalButton(
+                            OutlinedButton(
                                 onClick = {
                                     val snapshot = copyLatestFrame(latestCleanFrame)
                                     if (snapshot != null) {
@@ -492,40 +472,61 @@ fun ScanScreen(
                                         viewModel.setStatus("尚未获取到相机画面，请稍候")
                                     }
                                 },
-                                enabled = !state.isBusy && !state.livenessState.isActive && hasCameraPermission,
+                                enabled = actionsEnabled,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
-                                Icon(Icons.Rounded.PersonAdd, contentDescription = null)
+                                Icon(
+                                    Icons.Rounded.PersonAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("录入人脸")
+                                Text("快速录入", maxLines = 1)
                             }
 
-                            Button(
-                                onClick = {
-                                    if (state.livenessEnabled) {
-                                        viewModel.startLivenessForRecognition()
-                                    } else {
-                                        val snapshot = copyLatestFrame(latestCleanFrame)
-                                        if (snapshot != null) {
-                                            viewModel.recognizeFromFrame(snapshot)
-                                        } else {
-                                            viewModel.setStatus("尚未获取到相机画面，请稍候")
-                                        }
-                                    }
-                                },
-                                enabled = !state.isBusy && !state.livenessState.isActive && hasCameraPermission,
+                            FilledTonalButton(
+                                onClick = { viewModel.startMultiAngleEnrollment() },
+                                enabled = actionsEnabled,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
-                                Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null)
+                                Icon(
+                                    Icons.Rounded.BurstMode,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (state.livenessEnabled) "活体识别" else "立即识别")
+                                Text("多角度建档", maxLines = 1)
                             }
+                        }
+
+                        Button(
+                            onClick = {
+                                if (state.livenessEnabled) {
+                                    viewModel.startLivenessForRecognition()
+                                } else {
+                                    val snapshot = copyLatestFrame(latestCleanFrame)
+                                    if (snapshot != null) {
+                                        viewModel.recognizeFromFrame(snapshot)
+                                    } else {
+                                        viewModel.setStatus("尚未获取到相机画面，请稍候")
+                                    }
+                                }
+                            },
+                            enabled = actionsEnabled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (state.livenessEnabled) "开始 2 步活体识别" else "立即识别")
                         }
                     }
                 }
@@ -580,6 +581,84 @@ fun ScanScreen(
         )
     }
 
+    if (state.multiAngleState.isReadyToConfirm && state.capturedAngleSamples.isNotEmpty()) {
+        var personName by remember { mutableStateOf("") }
+        val orderedSamples = state.capturedAngleSamples.values.sortedBy { it.step.ordinal }
+
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelMultiAngleEnrollment() },
+            title = { Text("完成多角度建档（${orderedSamples.size} 张）") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        orderedSamples.forEach { sample ->
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (!sample.alignedBitmap.isRecycled) {
+                                    Image(
+                                        bitmap = sample.alignedBitmap.asImageBitmap(),
+                                        contentDescription = sample.step.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                }
+                                Text(
+                                    text = "${sample.step.title} · ${sample.qualityScore.roundToInt()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(
+                                    onClick = { viewModel.retakeMultiAngleStep(sample.step) },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Text("重拍", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = personName,
+                        onValueChange = { personName = it },
+                        label = { Text("人员姓名（多角度将自动融合原型）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.confirmMultiAngleEnrollment(personName) },
+                    enabled = personName.isNotBlank() && !state.isBusy
+                ) {
+                    Text("全部入库")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelMultiAngleEnrollment() }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     state.pendingQualityOverride?.let { override ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissQualityOverride() },
@@ -619,6 +698,347 @@ fun ScanScreen(
     }
 }
 
+@Composable
+private fun LivenessProgressCard(
+    livenessState: LivenessState,
+    onCancel: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "步骤 ${livenessState.currentStepIndex + 1}/${livenessState.totalSteps}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Text(
+                        text = livenessState.challenge.prompt,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "${livenessState.remainingSeconds}s",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (livenessState.remainingSeconds <= 3) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                    IconButton(onClick = onCancel) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "取消活体校验",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+            LinearProgressIndicator(
+                progress = {
+                    (livenessState.remainingSeconds.toFloat() / LivenessVerifier.TIMEOUT_SECONDS)
+                        .coerceIn(0f, 1f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+            )
+        }
+    }
+}
+
+@Composable
+private fun MultiAngleGuideCard(
+    enrollmentState: MultiAngleEnrollmentState,
+    capturedSamples: Map<EnrollmentStep, CapturedAngleSample>,
+    onSkipStep: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    EnrollmentStep.entries.forEach { step ->
+                        val isDone = step in enrollmentState.completedSteps
+                        val isCurrent = step == enrollmentState.currentStep
+                        val containerColor = when {
+                            isDone -> LocalExtendedColors.current.highMatchContainer
+                            isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        val contentColor = when {
+                            isDone -> LocalExtendedColors.current.highMatch
+                            isCurrent -> MaterialTheme.colorScheme.onPrimaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            color = containerColor,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (isDone) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Text(
+                                    text = step.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = contentColor
+                                )
+                            }
+                        }
+                    }
+                }
+                IconButton(onClick = onCancel) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "取消建档",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = {
+                    val stepFraction = enrollmentState.completedSteps.size.toFloat() / enrollmentState.totalSteps
+                    val stableBonus = (enrollmentState.stableFrameCount.toFloat() /
+                        enrollmentState.requiredStableFrames) / enrollmentState.totalSteps
+                    (stepFraction + stableBonus).coerceIn(0f, 1f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    capturedSamples.values.sortedBy { it.step.ordinal }.forEach { sample ->
+                        if (!sample.alignedBitmap.isRecycled) {
+                            Image(
+                                bitmap = sample.alignedBitmap.asImageBitmap(),
+                                contentDescription = sample.step.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                    }
+                }
+
+                if (enrollmentState.canSkipCurrentStep) {
+                    TextButton(onClick = onSkipStep) {
+                        Text("跳过此角度")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MatchResultWithTopCandidatesCard(match: FaceMatchResult) {
+    val (accent, _) = conclusionColor(match.conclusion)
+    var expanded by remember(match) { mutableStateOf(false) }
+
+    ElevatedCard(
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                match.matchedFace?.let { matched ->
+                    AsyncImage(
+                        model = File(matched.imagePath),
+                        contentDescription = matched.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = match.matchedFace?.name ?: "未知人员",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (match.matchedFace != null) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "%.1f%% · 距离 %.3f",
+                                match.similarity,
+                                match.distance
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    match.attributes?.let { attrs ->
+                        AttributeChip(attributes = attrs)
+                    }
+                }
+                ConclusionBadge(conclusion = match.conclusion)
+            }
+
+            if (match.topCandidates.size > 1) {
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Top-${match.topCandidates.size} 候选人物（原型融合排行）",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "收起候选" else "展开候选",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                AnimatedVisibility(visible = expanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        match.topCandidates.forEachIndexed { idx, candidate ->
+                            val (candAccent, _) = conclusionColor(candidate.conclusion)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "#${idx + 1}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                AsyncImage(
+                                    model = File(candidate.representativeFace.imagePath),
+                                    contentDescription = candidate.personName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${candidate.personName}（${candidate.sampleCount}张）",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = String.format(
+                                            Locale.US,
+                                            "融合 %.3f（原型 %.3f / 最近 %.3f）",
+                                            candidate.distance,
+                                            candidate.centroidDistance,
+                                            candidate.nearestDistance
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = String.format(Locale.US, "%.1f%%", candidate.similarity),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = candAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun copyLatestFrame(ref: AtomicReference<Bitmap?>): Bitmap? {
     val src = ref.get() ?: return null
     return try {
@@ -653,9 +1073,10 @@ private fun FaceTrackingOverlayCanvas(
     tracked: TrackedFaceOverlay,
     modifier: Modifier = Modifier
 ) {
+    val extendedColors = LocalExtendedColors.current
     val frameW = tracked.frameWidth.coerceAtLeast(1).toFloat()
     val frameH = tracked.frameHeight.coerceAtLeast(1).toFloat()
-    val accent = if (tracked.isGoodPose) Color(0xFF22C55E) else Color(0xFFF59E0B)
+    val accent = if (tracked.isGoodPose) extendedColors.highMatch else extendedColors.possibleMatch
 
     Canvas(modifier = modifier) {
         val scale = maxOf(size.width / frameW, size.height / frameH)
@@ -672,16 +1093,12 @@ private fun FaceTrackingOverlayCanvas(
         val cornerLen = (minOf(boxW, boxH) * 0.22f).coerceIn(18.dp.toPx(), 42.dp.toPx())
         val strokePx = 3.2.dp.toPx()
 
-        // Top-left bracket
         drawLine(accent, Offset(left, top + cornerLen), Offset(left, top), strokePx, StrokeCap.Round)
         drawLine(accent, Offset(left, top), Offset(left + cornerLen, top), strokePx, StrokeCap.Round)
-        // Top-right bracket
         drawLine(accent, Offset(right - cornerLen, top), Offset(right, top), strokePx, StrokeCap.Round)
         drawLine(accent, Offset(right, top), Offset(right, top + cornerLen), strokePx, StrokeCap.Round)
-        // Bottom-left bracket
         drawLine(accent, Offset(left, bottom - cornerLen), Offset(left, bottom), strokePx, StrokeCap.Round)
         drawLine(accent, Offset(left, bottom), Offset(left + cornerLen, bottom), strokePx, StrokeCap.Round)
-        // Bottom-right bracket
         drawLine(accent, Offset(right - cornerLen, bottom), Offset(right, bottom), strokePx, StrokeCap.Round)
         drawLine(accent, Offset(right, bottom), Offset(right, bottom - cornerLen), strokePx, StrokeCap.Round)
     }

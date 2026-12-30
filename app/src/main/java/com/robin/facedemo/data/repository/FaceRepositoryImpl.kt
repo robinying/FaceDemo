@@ -41,7 +41,12 @@ class FaceRepositoryImpl(
         faceDao.getAllSamples().map { it.toDomain() }
     }
 
-    override suspend fun addFace(bitmap: Bitmap, name: String, embedding: FloatArray?): Face =
+    override suspend fun addFace(
+        bitmap: Bitmap,
+        name: String,
+        embedding: FloatArray?,
+        qualityScore: Float?
+    ): Face =
         withContext(Dispatchers.IO) {
             val trimmed = name.trim()
             require(trimmed.isNotEmpty()) { "姓名不能为空" }
@@ -49,11 +54,14 @@ class FaceRepositoryImpl(
             val personId = getOrCreatePersonId(trimmed)
             val file = storage.saveFaceBitmap(bitmap, personId.toInt())
             val encodedEmb = embedding?.let { EmbeddingCodec.encode(it) }
+            val now = System.currentTimeMillis()
             val sampleId = faceDao.insertSample(
                 FaceSampleEntity(
                     personId = personId,
                     imagePath = file.absolutePath,
-                    embedding = encodedEmb
+                    embedding = encodedEmb,
+                    createdAt = now,
+                    qualityScore = qualityScore
                 )
             )
 
@@ -64,7 +72,10 @@ class FaceRepositoryImpl(
                 label = personId.toInt(),
                 embedding = embedding,
                 personId = personId,
-                sampleId = sampleId
+                sampleId = sampleId,
+                createdAt = now,
+                qualityScore = qualityScore,
+                isCover = false
             )
         }
 
@@ -74,11 +85,26 @@ class FaceRepositoryImpl(
 
         val existingTarget = faceDao.findPersonByName(trimmed)
         if (existingTarget != null && existingTarget.id != personId) {
-            // 若目标姓名已存在，自动将当前人员的所有样本合并过去并删除旧人员记录
+            val sourceCoverId = faceDao.findPersonById(personId)?.coverSampleId
             faceDao.reassignSamples(sourcePersonId = personId, targetPersonId = existingTarget.id)
+            if (existingTarget.coverSampleId == null && sourceCoverId != null) {
+                faceDao.updatePersonCoverSample(existingTarget.id, sourceCoverId)
+            }
             faceDao.deletePersonById(personId)
         } else {
             faceDao.renamePerson(personId, trimmed)
+        }
+    }
+
+    override suspend fun setPersonCoverSample(personId: Long, sampleId: Long) = withContext(Dispatchers.IO) {
+        faceDao.updatePersonCoverSample(personId, sampleId)
+    }
+
+    override suspend fun deletePerson(personId: Long) = withContext(Dispatchers.IO) {
+        val samples = faceDao.getSamplesByPersonId(personId)
+        faceDao.deletePersonById(personId)
+        if (samples.isNotEmpty()) {
+            storage.deleteByImagePaths(samples.map { it.imagePath })
         }
     }
 
@@ -86,6 +112,7 @@ class FaceRepositoryImpl(
         if (faces.isEmpty()) return@withContext
         val sampleIds = faces.mapNotNull { it.sampleId.takeIf { id -> id > 0L } }
         if (sampleIds.isNotEmpty()) {
+            faceDao.clearCoverIfDeleted(sampleIds)
             faceDao.deleteSamplesByIds(sampleIds)
             faceDao.deleteOrphanPersons()
         }
@@ -164,6 +191,9 @@ class FaceRepositoryImpl(
         label = personId.toInt(),
         embedding = EmbeddingCodec.decode(embedding),
         personId = personId,
-        sampleId = sampleId
+        sampleId = sampleId,
+        createdAt = createdAt,
+        qualityScore = qualityScore,
+        isCover = coverSampleId != null && coverSampleId == sampleId
     )
 }

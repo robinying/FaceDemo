@@ -15,7 +15,9 @@ enum class ThresholdPreset(val label: String, val threshold: Float) {
 data class AppSettings(
     val threshold: Float = 0.65f,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = false
+    val dynamicColor: Boolean = false,
+    val biometricLockEnabled: Boolean = false,
+    val screenProtectionEnabled: Boolean = false
 ) {
     fun toCompareConfig(): CompareConfig = CompareConfig(threshold = threshold)
 }

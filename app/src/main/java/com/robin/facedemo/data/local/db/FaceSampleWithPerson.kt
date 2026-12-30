@@ -14,5 +14,9 @@ data class FaceSampleWithPerson(
     @ColumnInfo(name = "embedding", typeAffinity = ColumnInfo.BLOB)
     val embedding: ByteArray?,
     @ColumnInfo(name = "created_at")
-    val createdAt: Long
+    val createdAt: Long,
+    @ColumnInfo(name = "cover_sample_id")
+    val coverSampleId: Long? = null,
+    @ColumnInfo(name = "quality_score")
+    val qualityScore: Float? = null
 )

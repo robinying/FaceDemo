@@ -9,9 +9,11 @@ import com.robin.facedemo.domain.model.CompareConfig
 import com.robin.facedemo.domain.model.CompareResult
 import com.robin.facedemo.domain.model.Conclusion
 import com.robin.facedemo.domain.model.Face
+import com.robin.facedemo.domain.model.FaceAttributes
 import com.robin.facedemo.domain.model.FaceMatchResult
 import com.robin.facedemo.domain.model.GroupFaceItem
 import com.robin.facedemo.domain.model.GroupPhotoResult
+import com.robin.facedemo.domain.model.PersonMatchCandidate
 import com.robin.facedemo.engine.FaceEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,10 @@ class FaceCompareService(
     private val engine: FaceEngine,
     private val defaultConfig: CompareConfig = CompareConfig()
 ) {
+
+    companion object {
+        const val DEFAULT_TOP_K = 3
+    }
 
     suspend fun comparePair(
         sourceUri: Uri,
@@ -116,7 +122,7 @@ class FaceCompareService(
     }
 
     /**
-     * 合照多人脸同时识别：检测照片内所有人脸并逐一与本地人脸库比对，返回归一化坐标框、姓名、相似度与年龄/性别属性。
+     * 合照多人脸同时识别：检测照片内所有人脸并逐一按人物混合原型与本地人脸库比对。
      */
     suspend fun analyzeGroupPhoto(
         photoUri: Uri,
@@ -131,18 +137,21 @@ class FaceCompareService(
         }
 
         val items = group.faces.mapIndexed { idx, extracted ->
-            val (bestFace, bestDist) = findBestMatch(extracted.encoding, validLibrary)
-            val sim = if (bestFace != null) {
-                Scoring.calculateSimilarity(bestDist, config.threshold, config.steepness)
-            } else 0f
-            val conclusion = if (bestFace != null) {
-                Scoring.classifyConclusion(sim, config)
-            } else Conclusion.DIFFERENT
+            val top = rankPersonCandidates(
+                probe = extracted.encoding,
+                library = validLibrary,
+                config = config,
+                topK = 1
+            ).firstOrNull()
+
+            val bestDist = top?.distance ?: 2f
+            val sim = top?.similarity ?: 0f
+            val conclusion = top?.conclusion ?: Conclusion.DIFFERENT
 
             GroupFaceItem(
                 index = idx + 1,
                 box = extracted.box,
-                matchedFace = if (conclusion != Conclusion.DIFFERENT) bestFace else null,
+                matchedFace = if (conclusion != Conclusion.DIFFERENT) top?.representativeFace else null,
                 distance = bestDist,
                 similarity = sim,
                 conclusion = conclusion,
@@ -161,53 +170,139 @@ class FaceCompareService(
     }
 
     /**
-     * 相机实时帧 1:N 向量检索。
+     * 相机实时帧 1:N 向量检索（混合原型融合 + 按人去重 Top-K 候选）。
      */
     suspend fun matchAgainstLibrary(
         frameBitmap: Bitmap,
         enrolledFaces: List<Face>,
-        config: CompareConfig = defaultConfig
+        config: CompareConfig = defaultConfig,
+        topK: Int = DEFAULT_TOP_K
     ): FaceMatchResult = withContext(Dispatchers.Default) {
         val probe = engine.extractFromBitmap(frameBitmap, returnAlignedBitmap = false)
+        matchEmbeddingAgainstLibrary(
+            probeEncoding = probe.encoding,
+            enrolledFaces = enrolledFaces,
+            config = config,
+            warnings = probe.warnings,
+            attributes = probe.attributes,
+            topK = topK
+        )
+    }
+
+    /**
+     * 使用已提取的特征向量直接执行 1:N 检索（避免活体防换脸校验后二次重复推理）。
+     */
+    fun matchEmbeddingAgainstLibrary(
+        probeEncoding: FloatArray,
+        enrolledFaces: List<Face>,
+        config: CompareConfig = defaultConfig,
+        warnings: List<String> = emptyList(),
+        attributes: FaceAttributes? = null,
+        topK: Int = DEFAULT_TOP_K
+    ): FaceMatchResult {
         val validFaces = enrolledFaces.filter { it.hasEmbedding }
 
         if (validFaces.isEmpty()) {
-            return@withContext FaceMatchResult(
+            return FaceMatchResult(
                 matchedFace = null,
                 distance = 2f,
                 similarity = 0f,
                 conclusion = Conclusion.DIFFERENT,
-                warnings = probe.warnings + "人脸库暂无有效特征向量，请先录入人脸",
-                attributes = probe.attributes
+                warnings = warnings + "人脸库暂无有效特征向量，请先录入人脸",
+                attributes = attributes,
+                topCandidates = emptyList()
             )
         }
 
-        val (bestFace, bestDistance) = findBestMatch(probe.encoding, validFaces)
-        val similarity = Scoring.calculateSimilarity(bestDistance, config.threshold, config.steepness)
-        val conclusion = Scoring.classifyConclusion(similarity, config)
+        val candidates = rankPersonCandidates(
+            probe = probeEncoding,
+            library = validFaces,
+            config = config,
+            topK = topK
+        )
+        val best = candidates.firstOrNull()
+            ?: return FaceMatchResult(
+                matchedFace = null,
+                distance = 2f,
+                similarity = 0f,
+                conclusion = Conclusion.DIFFERENT,
+                warnings = warnings + "人脸库无维度匹配的有效特征向量",
+                attributes = attributes,
+                topCandidates = emptyList()
+            )
 
-        FaceMatchResult(
-            matchedFace = bestFace,
-            distance = bestDistance,
-            similarity = similarity,
-            conclusion = conclusion,
-            warnings = probe.warnings,
-            attributes = probe.attributes
+        return FaceMatchResult(
+            matchedFace = best.representativeFace,
+            distance = best.distance,
+            similarity = best.similarity,
+            conclusion = best.conclusion,
+            warnings = warnings,
+            attributes = attributes,
+            topCandidates = candidates
         )
     }
 
-    private fun findBestMatch(probe: FloatArray, library: List<Face>): Pair<Face?, Float> {
-        var bestFace: Face? = null
-        var bestDistance = Float.MAX_VALUE
-        for (face in library) {
-            val emb = face.embedding ?: continue
-            if (emb.size != probe.size) continue
-            val dist = Scoring.cosineDistance(probe, emb)
-            if (dist < bestDistance) {
-                bestDistance = dist
-                bestFace = face
+    /**
+     * 按 personId 聚合多样本，计算 0.6 × Centroid + 0.4 × Nearest 混合距离并返回 Top-K 人物候选。
+     */
+    internal fun rankPersonCandidates(
+        probe: FloatArray,
+        library: List<Face>,
+        config: CompareConfig = defaultConfig,
+        topK: Int = DEFAULT_TOP_K
+    ): List<PersonMatchCandidate> {
+        if (library.isEmpty() || topK <= 0) return emptyList()
+
+        val byPerson = library
+            .filter { face ->
+                val emb = face.embedding
+                emb != null && emb.size == probe.size
             }
+            .groupBy { it.personId }
+
+        if (byPerson.isEmpty()) return emptyList()
+
+        val candidates = ArrayList<PersonMatchCandidate>(byPerson.size)
+        for ((personId, samples) in byPerson) {
+            val embeddings = samples.mapNotNull { it.embedding }
+            if (embeddings.isEmpty()) continue
+
+            val centroid = Scoring.computeCentroid(embeddings)
+            val centroidDistance = Scoring.cosineDistance(probe, centroid)
+
+            var nearestDistance = Float.MAX_VALUE
+            var nearestFace = samples.first()
+            for (sample in samples) {
+                val emb = sample.embedding ?: continue
+                val d = Scoring.cosineDistance(probe, emb)
+                if (d < nearestDistance) {
+                    nearestDistance = d
+                    nearestFace = sample
+                }
+            }
+
+            val hybridDistance = Scoring.hybridPersonDistance(centroidDistance, nearestDistance)
+            val similarity = Scoring.calculateSimilarity(hybridDistance, config.threshold, config.steepness)
+            val conclusion = Scoring.classifyConclusion(similarity, config)
+            val representative = samples.firstOrNull { it.isCover } ?: nearestFace
+
+            candidates.add(
+                PersonMatchCandidate(
+                    personId = personId,
+                    personName = representative.name,
+                    representativeFace = representative,
+                    sampleCount = samples.size,
+                    distance = hybridDistance,
+                    centroidDistance = centroidDistance,
+                    nearestDistance = nearestDistance,
+                    similarity = similarity,
+                    conclusion = conclusion
+                )
+            )
         }
-        return bestFace to (if (bestFace != null) bestDistance else 2f)
+
+        return candidates
+            .sortedBy { it.distance }
+            .take(topK)
     }
 }

@@ -7,7 +7,10 @@ data class Face(
     val label: Int,
     val embedding: FloatArray? = null,
     val personId: Long = label.toLong(),
-    val sampleId: Long = id.toLongOrNull() ?: 0L
+    val sampleId: Long = id.toLongOrNull() ?: 0L,
+    val createdAt: Long = 0L,
+    val qualityScore: Float? = null,
+    val isCover: Boolean = false
 ) {
     val hasEmbedding: Boolean
         get() = embedding != null && embedding.isNotEmpty()
@@ -21,6 +24,9 @@ data class Face(
             label == other.label &&
             personId == other.personId &&
             sampleId == other.sampleId &&
+            createdAt == other.createdAt &&
+            qualityScore == other.qualityScore &&
+            isCover == other.isCover &&
             (embedding contentEquals other.embedding)
     }
 
@@ -31,6 +37,9 @@ data class Face(
         result = 31 * result + label
         result = 31 * result + personId.hashCode()
         result = 31 * result + sampleId.hashCode()
+        result = 31 * result + createdAt.hashCode()
+        result = 31 * result + (qualityScore?.hashCode() ?: 0)
+        result = 31 * result + isCover.hashCode()
         result = 31 * result + (embedding?.contentHashCode() ?: 0)
         return result
     }

@@ -32,11 +32,24 @@ data class BatchCompareResult(
     val sourceAttributes: FaceAttributes? = null
 )
 
+data class PersonMatchCandidate(
+    val personId: Long,
+    val personName: String,
+    val representativeFace: Face,
+    val sampleCount: Int,
+    val distance: Float,
+    val centroidDistance: Float,
+    val nearestDistance: Float,
+    val similarity: Float,
+    val conclusion: Conclusion
+)
+
 data class FaceMatchResult(
     val matchedFace: Face?,
     val distance: Float,
     val similarity: Float,
     val conclusion: Conclusion,
     val warnings: List<String> = emptyList(),
-    val attributes: FaceAttributes? = null
+    val attributes: FaceAttributes? = null,
+    val topCandidates: List<PersonMatchCandidate> = emptyList()
 )

@@ -1,5 +1,6 @@
 package com.robin.facedemo.ui.compare
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -9,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +42,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -47,6 +51,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +81,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,8 +92,12 @@ import coil.compose.AsyncImage
 import com.robin.facedemo.domain.model.BatchCompareItem
 import com.robin.facedemo.domain.model.GroupFaceItem
 import com.robin.facedemo.domain.model.GroupPhotoResult
+import com.robin.facedemo.engine.GroupDisplayMode
+import com.robin.facedemo.engine.MaskPreset
+import com.robin.facedemo.engine.MaskStyle
 import com.robin.facedemo.ui.components.AttributeChip
 import com.robin.facedemo.ui.components.ConclusionBadge
+import com.robin.facedemo.ui.theme.LocalExtendedColors
 import com.robin.facedemo.ui.components.SimilarityGauge
 import com.robin.facedemo.ui.components.WarningBanner
 import com.robin.facedemo.ui.components.conclusionColor
@@ -526,26 +536,125 @@ private fun GroupPhotoContent(
                 AnnotatedGroupPhotoCard(
                     photoUri = state.groupPhotoUri,
                     result = state.groupResult,
+                    displayMode = state.groupDisplayMode,
+                    maskedFaceIndices = state.maskedFaceIndices,
+                    maskedPreviewBitmap = state.maskedPreviewBitmap,
+                    isRenderingMaskPreview = state.isRenderingMaskPreview,
                     onPickAnother = {
                         groupPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
-                    }
+                    },
+                    onToggleFaceMask = { idx -> viewModel.toggleFaceMask(idx) }
                 )
+            }
+        }
+
+        if (state.groupResult != null) {
+            item {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    GroupDisplayMode.entries.forEachIndexed { idx, mode ->
+                        SegmentedButton(
+                            selected = state.groupDisplayMode == mode,
+                            onClick = { viewModel.setGroupDisplayMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = idx,
+                                count = GroupDisplayMode.entries.size
+                            ),
+                            label = { Text(mode.label, maxLines = 1) }
+                        )
+                    }
+                }
+            }
+
+            if (state.groupDisplayMode == GroupDisplayMode.MASK) {
+                item {
+                    ElevatedCard(
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "快捷选人（也可点击照片人脸或下方列表开关）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val strangers = state.groupResult.faces
+                                .filter { it.matchedFace == null }
+                                .map { it.index }
+                                .toSet()
+                            val allIndices = state.groupResult.faces.map { it.index }.toSet()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MaskPreset.entries.forEach { preset ->
+                                    val selected = when (preset) {
+                                        MaskPreset.STRANGERS_ONLY ->
+                                            strangers.isNotEmpty() && state.maskedFaceIndices == strangers
+                                        MaskPreset.ALL ->
+                                            allIndices.isNotEmpty() && state.maskedFaceIndices == allIndices
+                                        MaskPreset.NONE -> state.maskedFaceIndices.isEmpty()
+                                    }
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.applyMaskPreset(preset) },
+                                        modifier = Modifier.weight(1f),
+                                        label = {
+                                            Text(
+                                                text = preset.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MaskStyle.entries.forEach { style ->
+                                    FilterChip(
+                                        selected = state.maskStyle == style,
+                                        onClick = { viewModel.setMaskStyle(style) },
+                                        modifier = Modifier.weight(1f),
+                                        label = {
+                                            Text(
+                                                text = style.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Button(
                     onClick = { viewModel.analyzeGroupPhoto() },
                     enabled = state.groupPhotoUri != null && !state.isAnalyzingGroup,
                     modifier = Modifier
                         .weight(1f)
-                        .height(50.dp),
+                        .height(48.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     if (state.isAnalyzingGroup) {
@@ -554,20 +663,20 @@ private fun GroupPhotoContent(
                             strokeWidth = 2.5.dp,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text("识别中…")
                     } else {
                         Icon(Icons.Rounded.Groups, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text("全员标注")
                     }
                 }
 
                 if (state.groupResult != null) {
                     FilledTonalButton(
-                        onClick = { viewModel.saveAnnotatedGroupPhoto() },
+                        onClick = { viewModel.saveCurrentGroupPhoto() },
                         enabled = !state.isSavingGroupPhoto,
-                        modifier = Modifier.height(50.dp),
+                        modifier = Modifier.height(48.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         if (state.isSavingGroupPhoto) {
@@ -578,7 +687,10 @@ private fun GroupPhotoContent(
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("保存相册")
+                            Text(
+                                if (state.groupDisplayMode == GroupDisplayMode.MASK) "保存打码图"
+                                else "保存标注图"
+                            )
                         }
                     }
                 }
@@ -595,14 +707,22 @@ private fun GroupPhotoContent(
             }
             item {
                 val matchedCount = res.faces.count { it.matchedFace != null }
+                val subtitle = if (state.groupDisplayMode == GroupDisplayMode.MASK) {
+                    "检测到 ${res.faces.size} 张人脸（已打码 ${state.maskedFaceIndices.size} 人）"
+                } else {
+                    "检测到 ${res.faces.size} 张人脸（已识别 $matchedCount 人）"
+                }
                 Text(
-                    text = "检测到 ${res.faces.size} 张人脸（已识别 $matchedCount 人）",
+                    text = subtitle,
                     style = MaterialTheme.typography.titleMedium
                 )
             }
             items(res.faces, key = { it.index }) { faceItem ->
                 GroupFaceRow(
                     item = faceItem,
+                    isMaskMode = state.groupDisplayMode == GroupDisplayMode.MASK,
+                    isMasked = faceItem.index in state.maskedFaceIndices,
+                    onToggleMask = { viewModel.toggleFaceMask(faceItem.index) },
                     onQuickEnroll = { enrollingFace = faceItem }
                 )
             }
@@ -664,8 +784,15 @@ private fun GroupPhotoContent(
 private fun AnnotatedGroupPhotoCard(
     photoUri: Uri,
     result: GroupPhotoResult?,
-    onPickAnother: () -> Unit
+    displayMode: GroupDisplayMode,
+    maskedFaceIndices: Set<Int>,
+    maskedPreviewBitmap: Bitmap?,
+    isRenderingMaskPreview: Boolean,
+    onPickAnother: () -> Unit,
+    onToggleFaceMask: (Int) -> Unit
 ) {
+    val extendedColors = LocalExtendedColors.current
+    val onTagColor = MaterialTheme.colorScheme.onPrimary
     val ratio = if (result != null && result.imageWidth > 0 && result.imageHeight > 0) {
         (result.imageWidth.toFloat() / result.imageHeight.toFloat()).coerceIn(0.6f, 1.9f)
     } else {
@@ -680,23 +807,60 @@ private fun AnnotatedGroupPhotoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(ratio)
+                // Pure black letterbox background for photo preview framing
                 .background(Color.Black)
-                .clickable(onClick = onPickAnother)
+                .pointerInput(result, displayMode) {
+                    detectTapGestures { offset ->
+                        if (displayMode == GroupDisplayMode.MASK && result != null &&
+                            size.width > 0 && size.height > 0
+                        ) {
+                            val nx = offset.x / size.width
+                            val ny = offset.y / size.height
+                            val hit = result.faces.firstOrNull { face ->
+                                val padX = (face.box.right - face.box.left) * 0.14f
+                                val padY = (face.box.bottom - face.box.top) * 0.14f
+                                nx in (face.box.left - padX)..(face.box.right + padX) &&
+                                    ny in (face.box.top - padY)..(face.box.bottom + padY)
+                            }
+                            if (hit != null) {
+                                onToggleFaceMask(hit.index)
+                                return@detectTapGestures
+                            }
+                        }
+                        onPickAnother()
+                    }
+                }
         ) {
             val boxWidthPx = constraints.maxWidth.toFloat()
             val boxHeightPx = constraints.maxHeight.toFloat()
 
-            AsyncImage(
-                model = photoUri,
-                contentDescription = "合照",
-                contentScale = ContentScale.FillBounds,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (displayMode == GroupDisplayMode.MASK &&
+                maskedPreviewBitmap != null &&
+                !maskedPreviewBitmap.isRecycled
+            ) {
+                Image(
+                    bitmap = maskedPreviewBitmap.asImageBitmap(),
+                    contentDescription = "隐私打码预览",
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AsyncImage(
+                    model = photoUri,
+                    contentDescription = "合照",
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
-            if (result != null) {
+            if (result != null && displayMode == GroupDisplayMode.ANNOTATE) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     result.faces.forEach { item ->
-                        val color = if (item.matchedFace != null) Color(0xFF22C55E) else Color(0xFFF59E0B)
+                        val color = if (item.matchedFace != null) {
+                            extendedColors.highMatch
+                        } else {
+                            extendedColors.possibleMatch
+                        }
                         val left = item.box.left * size.width
                         val top = item.box.top * size.height
                         val width = (item.box.right - item.box.left) * size.width
@@ -712,7 +876,11 @@ private fun AnnotatedGroupPhotoCard(
                 }
 
                 result.faces.forEach { item ->
-                    val labelColor = if (item.matchedFace != null) Color(0xFF15803D) else Color(0xFFB45309)
+                    val labelColor = if (item.matchedFace != null) {
+                        extendedColors.highMatch
+                    } else {
+                        extendedColors.possibleMatch
+                    }
                     val tagText = if (item.matchedFace != null) {
                         "#${item.index} ${item.matchedFace.name}"
                     } else {
@@ -722,8 +890,8 @@ private fun AnnotatedGroupPhotoCard(
                     val yPx = ((item.box.top * boxHeightPx) - 56f).roundToInt().coerceAtLeast(4)
 
                     Surface(
-                        color = labelColor.copy(alpha = 0.9f),
-                        contentColor = Color.White,
+                        color = labelColor.copy(alpha = 0.92f),
+                        contentColor = onTagColor,
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier.offset { IntOffset(xPx, yPx) }
                     ) {
@@ -735,19 +903,58 @@ private fun AnnotatedGroupPhotoCard(
                         )
                     }
                 }
+            } else if (result != null && displayMode == GroupDisplayMode.MASK) {
+                // Subtle indicator rings so users know faces are directly tappable
+                val ringColor = MaterialTheme.colorScheme.primary
+                val unmaskedRingColor = MaterialTheme.colorScheme.outline
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    result.faces.forEach { item ->
+                        val isMasked = item.index in maskedFaceIndices
+                        val left = item.box.left * size.width
+                        val top = item.box.top * size.height
+                        val width = (item.box.right - item.box.left) * size.width
+                        val height = (item.box.bottom - item.box.top) * size.height
+                        drawRoundRect(
+                            color = if (isMasked) ringColor.copy(alpha = 0.75f)
+                            else unmaskedRingColor.copy(alpha = 0.55f),
+                            topLeft = Offset(left, top),
+                            size = Size(width, height),
+                            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                            style = Stroke(width = if (isMasked) 2.dp.toPx() else 1.2.dp.toPx())
+                        )
+                    }
+                }
+            }
+
+            if (isRenderingMaskPreview) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("渲染打码预览…", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(10.dp)
+                    .padding(12.dp)
+                    .clickable(onClick = onPickAnother)
             ) {
                 Text(
-                    text = "点击更换合照",
+                    text = "更换合照",
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
@@ -757,6 +964,9 @@ private fun AnnotatedGroupPhotoCard(
 @Composable
 private fun GroupFaceRow(
     item: GroupFaceItem,
+    isMaskMode: Boolean,
+    isMasked: Boolean,
+    onToggleMask: () -> Unit,
     onQuickEnroll: () -> Unit
 ) {
     val (accent, _) = conclusionColor(item.conclusion)
@@ -778,13 +988,13 @@ private fun GroupFaceRow(
                     contentDescription = "#${item.index}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(48.dp)
                         .clip(RoundedCornerShape(10.dp))
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
@@ -805,7 +1015,9 @@ private fun GroupFaceRow(
                 Text(
                     text = "#${item.index} ${item.matchedFace?.name ?: "未知人员"}",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -823,10 +1035,28 @@ private fun GroupFaceRow(
                 }
             }
 
-            if (item.matchedFace == null && item.alignedBitmap != null && item.encoding != null) {
+            if (isMaskMode) {
+                FilterChip(
+                    selected = isMasked,
+                    onClick = onToggleMask,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (isMasked) "已打码" else "未打码",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                )
+            } else if (item.matchedFace == null && item.alignedBitmap != null && item.encoding != null) {
                 FilledTonalButton(
                     onClick = onQuickEnroll,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(

@@ -8,6 +8,8 @@ import kotlin.math.sqrt
 
 object Scoring {
 
+    const val DEFAULT_CENTROID_WEIGHT = 0.6f
+
     fun l2Normalize(vector: FloatArray): FloatArray {
         var sumSq = 0.0
         for (v in vector) {
@@ -16,6 +18,37 @@ object Scoring {
         val norm = sqrt(sumSq)
         if (norm <= 1e-12) return vector.copyOf()
         return FloatArray(vector.size) { i -> (vector[i] / norm).toFloat() }
+    }
+
+    /**
+     * 计算同一人员多条样本的 L2 归一化均值原型向量（Centroid）。
+     */
+    fun computeCentroid(embeddings: List<FloatArray>): FloatArray {
+        require(embeddings.isNotEmpty()) { "Embeddings list must not be empty" }
+        if (embeddings.size == 1) return l2Normalize(embeddings[0])
+        val dim = embeddings[0].size
+        val sum = DoubleArray(dim)
+        for (emb in embeddings) {
+            require(emb.size == dim) { "Embedding dimensions mismatch: ${emb.size} vs $dim" }
+            for (i in 0 until dim) {
+                sum[i] += emb[i].toDouble()
+            }
+        }
+        val mean = FloatArray(dim) { i -> (sum[i] / embeddings.size).toFloat() }
+        return l2Normalize(mean)
+    }
+
+    /**
+     * 人物混合距离：0.6 × Centroid 距离 + 0.4 × 最近样本距离。
+     * 单样本时两者相等，严格退化为标准余弦距离。
+     */
+    fun hybridPersonDistance(
+        centroidDistance: Float,
+        nearestDistance: Float,
+        centroidWeight: Float = DEFAULT_CENTROID_WEIGHT
+    ): Float {
+        val w = centroidWeight.coerceIn(0f, 1f)
+        return max(0f, w * centroidDistance + (1f - w) * nearestDistance)
     }
 
     /**

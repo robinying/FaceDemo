@@ -32,9 +32,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
@@ -45,6 +48,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -63,25 +69,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.robin.facedemo.domain.model.Face
 import com.robin.facedemo.ui.components.WarningBanner
 import java.io.File
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FaceLibraryScreen(
     viewModel: FaceListViewModel,
+    isLocked: Boolean,
+    onUnlockRequested: () -> Unit,
+    onPersonClick: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var renamingFace by remember { mutableStateOf<Face?>(null) }
+    var renamingTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -93,13 +103,38 @@ fun FaceLibraryScreen(
         }
     }
 
+    if (isLocked) {
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            text = "本地人脸库",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    }
+                )
+            }
+        ) { innerPadding ->
+            LibraryLockedOverlay(
+                onUnlockClick = onUnlockRequested,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+        }
+        return
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (state.isSelectionMode) {
                 TopAppBar(
-                    title = { Text("已选择 ${state.selectedIds.size} 项") },
+                    title = { Text("已选择 ${state.selectionCount} 项") },
                     navigationIcon = {
                         IconButton(onClick = { viewModel.clearSelection() }) {
                             Icon(Icons.Rounded.Close, contentDescription = "取消选择")
@@ -181,41 +216,92 @@ fun FaceLibraryScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
                         )
 
-                        val visibleFaces = state.filteredFaces
-                        if (visibleFaces.isEmpty()) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "未找到匹配「${state.searchQuery}」的人脸",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            LibraryViewMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = state.viewMode == mode,
+                                    onClick = { viewModel.setViewMode(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        index = idx,
+                                        count = LibraryViewMode.entries.size
+                                    ),
+                                    label = { Text(mode.label, maxLines = 1) }
                                 )
                             }
+                        }
+
+                        if (state.viewMode == LibraryViewMode.BY_PERSON) {
+                            val visiblePersons = state.filteredPersons
+                            if (visiblePersons.isEmpty()) {
+                                EmptySearchResultView(query = state.searchQuery)
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    contentPadding = PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 8.dp,
+                                        bottom = 96.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(visiblePersons, key = { it.personId }) { person ->
+                                        PersonGridCard(
+                                            person = person,
+                                            isSelected = person.personId in state.selectedPersonIds,
+                                            onClick = {
+                                                if (state.isSelectionMode) {
+                                                    viewModel.togglePersonSelection(person.personId)
+                                                } else {
+                                                    onPersonClick(person.personId)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                viewModel.togglePersonSelection(person.personId)
+                                            },
+                                            onRenameClick = {
+                                                renamingTarget = person.personId to person.name
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
-                                contentPadding = PaddingValues(
-                                    start = 16.dp,
-                                    end = 16.dp,
-                                    top = 8.dp,
-                                    bottom = 96.dp
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                items(visibleFaces, key = { it.id }) { face ->
-                                    FaceGridCard(
-                                        face = face,
-                                        isSelected = face.id in state.selectedIds,
-                                        onToggleSelect = { viewModel.toggleSelection(face.id) },
-                                        onRenameClick = { renamingFace = face }
-                                    )
+                            val visibleFaces = state.filteredFaces
+                            if (visibleFaces.isEmpty()) {
+                                EmptySearchResultView(query = state.searchQuery)
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    contentPadding = PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 8.dp,
+                                        bottom = 96.dp
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(visibleFaces, key = { it.id }) { face ->
+                                        FaceGridCard(
+                                            face = face,
+                                            isSelected = face.id in state.selectedIds,
+                                            onToggleSelect = { viewModel.toggleSelection(face.id) },
+                                            onRenameClick = {
+                                                renamingTarget = face.personId to face.name
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -243,6 +329,13 @@ fun FaceLibraryScreen(
                             .size(112.dp)
                             .clip(RoundedCornerShape(16.dp))
                     )
+                    pending.qualityScore?.let { q ->
+                        Text(
+                            text = "清晰度评分：${q.roundToInt()}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (pending.warnings.isNotEmpty()) {
                         WarningBanner(warnings = pending.warnings)
                     }
@@ -271,10 +364,10 @@ fun FaceLibraryScreen(
         )
     }
 
-    renamingFace?.let { target ->
-        var newName by remember(target) { mutableStateOf(target.name) }
+    renamingTarget?.let { (personId, currentName) ->
+        var newName by remember(personId, currentName) { mutableStateOf(currentName) }
         AlertDialog(
-            onDismissRequest = { renamingFace = null },
+            onDismissRequest = { renamingTarget = null },
             title = { Text("重命名人员") },
             text = {
                 OutlinedTextField(
@@ -288,16 +381,16 @@ fun FaceLibraryScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.renamePerson(target.personId, newName)
-                        renamingFace = null
+                        viewModel.renamePerson(personId, newName)
+                        renamingTarget = null
                     },
-                    enabled = newName.isNotBlank() && newName.trim() != target.name
+                    enabled = newName.isNotBlank() && newName.trim() != currentName
                 ) {
                     Text("确定")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renamingFace = null }) {
+                TextButton(onClick = { renamingTarget = null }) {
                     Text("取消")
                 }
             }
@@ -305,10 +398,15 @@ fun FaceLibraryScreen(
     }
 
     if (showDeleteConfirm) {
+        val confirmMsg = if (state.viewMode == LibraryViewMode.BY_PERSON) {
+            "确定要删除选中的 ${state.selectedPersonIds.size} 位人员及其全部人脸样本和特征向量吗？"
+        } else {
+            "确定要删除选中的 ${state.selectedIds.size} 条人脸样本及特征向量吗？"
+        }
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("删除人脸数据") },
-            text = { Text("确定要删除选中的 ${state.selectedIds.size} 条人脸样本及特征向量吗？") },
+            text = { Text(confirmMsg) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -328,6 +426,157 @@ fun FaceLibraryScreen(
     }
 }
 
+@Composable
+internal fun LibraryLockedOverlay(
+    onUnlockClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = CircleShape,
+            modifier = Modifier.size(72.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "人脸库已加密保护",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "已开启生物识别锁，请验证指纹、人脸或系统锁屏密码后查看本地人脸库与人物详情。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+        Button(
+            onClick = onUnlockClick,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.height(48.dp)
+        ) {
+            Text("验证解锁")
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PersonGridCard(
+    person: PersonSummary,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onRenameClick: () -> Unit
+) {
+    val borderColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    }
+    ElevatedCard(
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (isSelected) 2.5.dp else 0.5.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(18.dp)
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                AsyncImage(
+                    model = File(person.coverFace.imagePath),
+                    contentDescription = person.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "已选中",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(24.dp)
+                            .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = "${person.sampleCount} 张样本",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = person.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "点击查看样本",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onRenameClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "重命名",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FaceGridCard(
@@ -336,7 +585,11 @@ private fun FaceGridCard(
     onToggleSelect: () -> Unit,
     onRenameClick: () -> Unit
 ) {
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    val borderColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    }
     ElevatedCard(
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
@@ -364,6 +617,33 @@ private fun FaceGridCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (face.isCover) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "封面",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                    }
+                }
                 if (isSelected) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
@@ -376,29 +656,46 @@ private fun FaceGridCard(
                             .background(MaterialTheme.colorScheme.surface, CircleShape)
                     )
                 }
-                if (face.hasEmbedding) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (face.hasEmbedding) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(999.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Verified,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Verified,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "512D",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                    face.qualityScore?.let { q ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
                             Text(
-                                text = "512D",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                text = "清晰 ${q.roundToInt()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }
@@ -407,7 +704,7 @@ private fun FaceGridCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -424,10 +721,7 @@ private fun FaceGridCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = onRenameClick,
-                    modifier = Modifier.size(36.dp)
-                ) {
+                IconButton(onClick = onRenameClick) {
                     Icon(
                         imageVector = Icons.Rounded.Edit,
                         contentDescription = "重命名",
@@ -441,11 +735,25 @@ private fun FaceGridCard(
 }
 
 @Composable
+private fun EmptySearchResultView(query: String) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "未找到匹配「$query」的人脸",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun EmptyLibraryView(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier.padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Icon(
             imageVector = Icons.Rounded.Groups,
@@ -460,7 +768,8 @@ private fun EmptyLibraryView(modifier: Modifier = Modifier) {
         Text(
             text = "点击右下角「相册导入」或在「实时识别」页录入人脸，录入后即刻可用于免训练识别。",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
         )
     }
 }

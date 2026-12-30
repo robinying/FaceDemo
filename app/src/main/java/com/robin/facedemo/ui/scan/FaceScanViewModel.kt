@@ -9,9 +9,12 @@ import com.robin.facedemo.domain.model.FaceMatchResult
 import com.robin.facedemo.domain.model.FaceQualityReport
 import com.robin.facedemo.domain.model.NormalizedRect
 import com.robin.facedemo.domain.repository.FaceRepository
+import com.robin.facedemo.domain.service.EnrollmentStep
 import com.robin.facedemo.domain.service.FaceCompareService
 import com.robin.facedemo.domain.service.LivenessState
 import com.robin.facedemo.domain.service.LivenessVerifier
+import com.robin.facedemo.domain.service.MultiAngleEnrollmentController
+import com.robin.facedemo.domain.service.MultiAngleEnrollmentState
 import com.robin.facedemo.engine.FaceEngine
 import com.robin.facedemo.engine.FaceQualityEvaluator
 import kotlinx.coroutines.channels.Channel
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -41,6 +45,13 @@ data class PendingQualityOverride(
     val attributes: FaceAttributes?
 )
 
+data class CapturedAngleSample(
+    val step: EnrollmentStep,
+    val alignedBitmap: Bitmap,
+    val encoding: FloatArray,
+    val qualityScore: Float
+)
+
 data class TrackedFaceOverlay(
     val box: NormalizedRect,
     val frameWidth: Int,
@@ -56,6 +67,9 @@ data class FaceScanUiState(
     val useFrontCamera: Boolean = true,
     val livenessEnabled: Boolean = false,
     val livenessState: LivenessState = LivenessState(),
+    val multiAngleState: MultiAngleEnrollmentState = MultiAngleEnrollmentState(),
+    val capturedAngleSamples: Map<EnrollmentStep, CapturedAngleSample> = emptyMap(),
+    val isCapturingAngle: Boolean = false,
     val trackedFace: TrackedFaceOverlay? = null,
     val enrolledCount: Int = 0,
     val matchResult: FaceMatchResult? = null,
@@ -76,7 +90,12 @@ class FaceScanViewModel(
     val events: Flow<String> = _events.receiveAsFlow()
 
     private val livenessVerifier = LivenessVerifier()
-    private val livenessFrameBusy = AtomicBoolean(false)
+    private val multiAngleController = MultiAngleEnrollmentController()
+    private val liveFrameBusy = AtomicBoolean(false)
+    private val startEmbeddingBusy = AtomicBoolean(false)
+
+    @Volatile
+    private var startLivenessEmbedding: FloatArray? = null
 
     init {
         viewModelScope.launch {
@@ -102,20 +121,20 @@ class FaceScanViewModel(
 
     fun toggleLivenessEnabled() {
         val next = !_uiState.value.livenessEnabled
-        val resetState = livenessVerifier.reset()
+        resetLivenessSession()
         _uiState.update {
             it.copy(
                 livenessEnabled = next,
-                livenessState = resetState,
-                statusMessage = if (next) "已开启活体防伪，点击识别将进行动作校验" else "已关闭活体校验"
+                livenessState = livenessVerifier.currentState,
+                statusMessage = if (next) "已开启 2 步活体防伪，点击识别将进行动作与防换脸校验" else "已关闭活体校验"
             )
         }
     }
 
     fun cancelLiveness() {
-        val resetState = livenessVerifier.reset()
+        resetLivenessSession()
         _uiState.update {
-            it.copy(livenessState = resetState, statusMessage = "已取消活体检测")
+            it.copy(livenessState = livenessVerifier.currentState, statusMessage = "已取消活体检测")
         }
     }
 
@@ -124,7 +143,9 @@ class FaceScanViewModel(
     }
 
     fun startLivenessForRecognition() {
-        if (_uiState.value.isBusy) return
+        if (_uiState.value.isBusy || _uiState.value.multiAngleState.isActive) return
+        startLivenessEmbedding = null
+        startEmbeddingBusy.set(false)
         val started = livenessVerifier.start()
         _uiState.update {
             it.copy(
@@ -135,29 +156,139 @@ class FaceScanViewModel(
         }
     }
 
+    // --- A3: 3-Step Multi-Angle Guided Enrollment ---
+
+    fun startMultiAngleEnrollment() {
+        if (_uiState.value.isBusy) return
+        resetLivenessSession()
+        clearCapturedAngleSamples()
+        val started = multiAngleController.start()
+        _uiState.update {
+            it.copy(
+                livenessState = livenessVerifier.currentState,
+                multiAngleState = started,
+                capturedAngleSamples = emptyMap(),
+                matchResult = null,
+                statusMessage = "多角度建档 (${started.currentStepNumber}/${started.totalSteps})：${started.hint}"
+            )
+        }
+    }
+
+    fun cancelMultiAngleEnrollment() {
+        clearCapturedAngleSamples()
+        val resetState = multiAngleController.reset()
+        _uiState.update {
+            it.copy(
+                multiAngleState = resetState,
+                capturedAngleSamples = emptyMap(),
+                isCapturingAngle = false,
+                statusMessage = "已取消多角度建档"
+            )
+        }
+    }
+
+    fun skipMultiAngleStep() {
+        val next = multiAngleController.skipCurrentStep()
+        _uiState.update {
+            it.copy(
+                multiAngleState = next,
+                statusMessage = next.hint
+            )
+        }
+    }
+
+    fun retakeMultiAngleStep(step: EnrollmentStep) {
+        val existing = _uiState.value.capturedAngleSamples[step]
+        existing?.alignedBitmap?.let { if (!it.isRecycled) it.recycle() }
+        val nextSamples = _uiState.value.capturedAngleSamples - step
+        val next = multiAngleController.retakeStep(step)
+        _uiState.update {
+            it.copy(
+                multiAngleState = next,
+                capturedAngleSamples = nextSamples,
+                statusMessage = next.hint
+            )
+        }
+    }
+
+    fun confirmMultiAngleEnrollment(personName: String) {
+        val name = personName.trim()
+        if (name.isEmpty()) {
+            _events.trySend("请输入姓名后再保存")
+            return
+        }
+        val samples = _uiState.value.capturedAngleSamples.values
+            .sortedBy { it.step.ordinal }
+        if (samples.isEmpty()) {
+            _events.trySend("请至少采集 1 张有效人脸")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在写入多角度样本…") }
+            try {
+                for (sample in samples) {
+                    if (!sample.alignedBitmap.isRecycled) {
+                        repository.addFace(
+                            bitmap = sample.alignedBitmap,
+                            name = name,
+                            embedding = sample.encoding,
+                            qualityScore = sample.qualityScore
+                        )
+                    }
+                }
+                clearCapturedAngleSamples()
+                val resetState = multiAngleController.reset()
+                val total = repository.getAllFaces().size
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        multiAngleState = resetState,
+                        capturedAngleSamples = emptyMap(),
+                        enrolledCount = total,
+                        statusMessage = "已多角度录入「$name」${samples.size} 张样本（人脸库 $total 条）"
+                    )
+                }
+                _events.trySend("多角度建档成功：$name（${samples.size} 张）")
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(isBusy = false, statusMessage = "保存失败：${e.message}")
+                }
+                _events.trySend("保存失败: ${e.message}")
+            }
+        }
+    }
+
     /**
-     * 相机分析线程周期性回调（~4.5fps）：
-     * 1. 始终更新实时人脸追踪框与姿态引导；
-     * 2. 当处于活体检测中时，推进活体状态机，通过后自动触发 1:N 识别。
+     * 相机分析线程周期性回调：
+     * 1. 更新实时人脸追踪框与姿态引导；
+     * 2. 多角度建档激活时驱动 3 步自动抓拍；
+     * 3. 活体检测激活时捕获初始身份帧并推进 2 步动作与 10 秒倒计时，通过后防换脸并 1:N 识别。
      */
     fun onLiveTrackingFrame(frameSnapshot: Bitmap) {
-        if (_uiState.value.isBusy) {
+        val current = _uiState.value
+        if (current.isBusy || current.isCapturingAngle) {
             frameSnapshot.recycle()
             return
         }
-        if (!livenessFrameBusy.compareAndSet(false, true)) {
+        if (!liveFrameBusy.compareAndSet(false, true)) {
             frameSnapshot.recycle()
             return
         }
 
         viewModelScope.launch {
-            var passed = false
+            var keepFrameForRecognition = false
+            var keepFrameForMultiAngleStep: EnrollmentStep? = null
             try {
                 val obs = faceEngine.observeLiveFrame(frameSnapshot)
                 val tracked = if (obs.facePresent && obs.boundingBox != null && obs.frameWidth > 0) {
-                    val goodPose = abs(obs.pose.yaw) <= FaceQualityEvaluator.MAX_YAW_DEG &&
-                        abs(obs.pose.pitch) <= FaceQualityEvaluator.MAX_PITCH_DEG &&
-                        abs(obs.pose.roll) <= FaceQualityEvaluator.MAX_ROLL_DEG
+                    val goodPose = if (_uiState.value.multiAngleState.isActive) {
+                        _uiState.value.multiAngleState.isPoseAligned
+                    } else {
+                        abs(obs.pose.yaw) <= FaceQualityEvaluator.MAX_YAW_DEG &&
+                            abs(obs.pose.pitch) <= FaceQualityEvaluator.MAX_PITCH_DEG &&
+                            abs(obs.pose.roll) <= FaceQualityEvaluator.MAX_ROLL_DEG
+                    }
                     val hint = when {
                         abs(obs.pose.yaw) > FaceQualityEvaluator.MAX_YAW_DEG -> "请正视镜头"
                         abs(obs.pose.pitch) > FaceQualityEvaluator.MAX_PITCH_DEG -> "请平视镜头"
@@ -173,7 +304,34 @@ class FaceScanViewModel(
                     )
                 } else null
 
-                if (_uiState.value.livenessState.isActive) {
+                if (_uiState.value.multiAngleState.isActive && !_uiState.value.multiAngleState.isReadyToConfirm) {
+                    val tick = multiAngleController.onObservation(obs)
+                    val updatedTracked = tracked?.copy(isGoodPose = tick.state.isPoseAligned)
+                    _uiState.update {
+                        it.copy(
+                            trackedFace = updatedTracked,
+                            multiAngleState = tick.state,
+                            statusMessage = "多角度建档 (${tick.state.currentStepNumber}/${tick.state.totalSteps})：${tick.state.hint}"
+                        )
+                    }
+                    keepFrameForMultiAngleStep = tick.shouldCaptureStep
+                } else if (_uiState.value.livenessState.isActive) {
+                    // Capture initial frame embedding once for anti-swap verification
+                    if (obs.facePresent &&
+                        startLivenessEmbedding == null &&
+                        startEmbeddingBusy.compareAndSet(false, true)
+                    ) {
+                        val copyForStart = try {
+                            frameSnapshot.copy(Bitmap.Config.ARGB_8888, false)
+                        } catch (_: Exception) {
+                            startEmbeddingBusy.set(false)
+                            null
+                        }
+                        if (copyForStart != null) {
+                            captureStartLivenessEmbedding(copyForStart)
+                        }
+                    }
+
                     val next = livenessVerifier.onObservation(obs)
                     _uiState.update {
                         it.copy(
@@ -182,18 +340,104 @@ class FaceScanViewModel(
                             statusMessage = next.hint
                         )
                     }
-                    passed = next.isPassed
+                    if (next.isTimedOut) {
+                        startLivenessEmbedding = null
+                        _events.trySend(next.failureReason ?: "活体检测超时，请重试")
+                    }
+                    keepFrameForRecognition = next.isPassed
                 } else {
                     _uiState.update { it.copy(trackedFace = tracked) }
                 }
             } catch (_: Exception) {
             } finally {
-                livenessFrameBusy.set(false)
-                if (passed) {
-                    recognizeFromFrame(frameSnapshot)
-                } else if (!frameSnapshot.isRecycled) {
-                    frameSnapshot.recycle()
+                liveFrameBusy.set(false)
+                when {
+                    keepFrameForMultiAngleStep != null -> {
+                        captureAngleSample(frameSnapshot, keepFrameForMultiAngleStep)
+                    }
+                    keepFrameForRecognition -> {
+                        recognizeAfterLiveness(frameSnapshot)
+                    }
+                    !frameSnapshot.isRecycled -> {
+                        frameSnapshot.recycle()
+                    }
                 }
+            }
+        }
+    }
+
+    private fun captureStartLivenessEmbedding(frameCopy: Bitmap) {
+        viewModelScope.launch {
+            try {
+                val res = faceEngine.extractFromBitmap(frameCopy, returnAlignedBitmap = false)
+                if (_uiState.value.livenessState.isActive || _uiState.value.livenessState.isPassed) {
+                    startLivenessEmbedding = res.encoding
+                }
+            } catch (_: Exception) {
+                // Allow retry on subsequent frame if extraction failed
+                startEmbeddingBusy.set(false)
+            } finally {
+                if (!frameCopy.isRecycled) frameCopy.recycle()
+            }
+        }
+    }
+
+    private fun captureAngleSample(frameBitmap: Bitmap, step: EnrollmentStep) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCapturingAngle = true) }
+            try {
+                val extracted = faceEngine.extractFromBitmap(frameBitmap, returnAlignedBitmap = true)
+                val aligned = extracted.alignedBitmap
+                val sharpness = extracted.quality?.sharpnessScore ?: 0f
+
+                if (aligned == null || sharpness < FaceQualityEvaluator.MIN_SHARPNESS_SCORE) {
+                    aligned?.recycle()
+                    val rejected = multiAngleController.rejectCurrentCapture(
+                        "画面偏模糊（清晰度 ${sharpness.toInt()}），请保持稳定"
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isCapturingAngle = false,
+                            multiAngleState = rejected,
+                            statusMessage = rejected.hint
+                        )
+                    }
+                    return@launch
+                }
+
+                val sample = CapturedAngleSample(
+                    step = step,
+                    alignedBitmap = aligned,
+                    encoding = extracted.encoding,
+                    qualityScore = sharpness
+                )
+                val nextState = multiAngleController.confirmStepCaptured(step)
+                _uiState.update { state ->
+                    state.capturedAngleSamples[step]?.alignedBitmap?.let { old ->
+                        if (!old.isRecycled) old.recycle()
+                    }
+                    state.copy(
+                        isCapturingAngle = false,
+                        multiAngleState = nextState,
+                        capturedAngleSamples = state.capturedAngleSamples + (step to sample),
+                        statusMessage = if (nextState.isReadyToConfirm) {
+                            nextState.hint
+                        } else {
+                            "已采「${step.title}」· 下一步：${nextState.currentStep.title}"
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                val rejected = multiAngleController.rejectCurrentCapture("抓拍未检测到清晰人脸，请重试")
+                _uiState.update {
+                    it.copy(
+                        isCapturingAngle = false,
+                        multiAngleState = rejected,
+                        statusMessage = rejected.hint
+                    )
+                }
+            } finally {
+                if (!frameBitmap.isRecycled) frameBitmap.recycle()
             }
         }
     }
@@ -218,7 +462,6 @@ class FaceScanViewModel(
                 val quality = extracted.quality
 
                 if (aligned != null && quality != null && !quality.isAcceptable) {
-                    // 质量未通过：弹出质量提示对话框，允许重拍或强制保存
                     _uiState.update {
                         it.copy(
                             isBusy = false,
@@ -236,7 +479,12 @@ class FaceScanViewModel(
                 }
 
                 if (aligned != null) {
-                    repository.addFace(aligned, name, extracted.encoding)
+                    repository.addFace(
+                        bitmap = aligned,
+                        name = name,
+                        embedding = extracted.encoding,
+                        qualityScore = quality?.sharpnessScore
+                    )
                     aligned.recycle()
                 }
                 val total = repository.getAllFaces().size
@@ -265,7 +513,12 @@ class FaceScanViewModel(
         val pending = _uiState.value.pendingQualityOverride ?: return
         viewModelScope.launch {
             try {
-                repository.addFace(pending.alignedBitmap, pending.personName, pending.encoding)
+                repository.addFace(
+                    bitmap = pending.alignedBitmap,
+                    name = pending.personName,
+                    embedding = pending.encoding,
+                    qualityScore = pending.quality.sharpnessScore
+                )
                 pending.alignedBitmap.recycle()
                 val total = repository.getAllFaces().size
                 _uiState.update {
@@ -304,34 +557,122 @@ class FaceScanViewModel(
                     enrolledFaces = faces,
                     config = settingsStore.current.toCompareConfig()
                 )
-                val attrText = match.attributes?.let { " · ${it.displayText}" }.orEmpty()
-                val msg = if (match.matchedFace != null) {
-                    "识别完成：${match.matchedFace.name}（${String.format("%.1f%%", match.similarity)}）$attrText"
-                } else {
-                    "人脸库为空$attrText，请先录入人脸"
-                }
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        matchResult = match,
-                        livenessState = livenessVerifier.reset(),
-                        statusMessage = msg
-                    )
-                }
+                publishMatchSuccess(match)
             } catch (e: Exception) {
-                val msg = e.message ?: "未检测到清晰人脸"
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        matchResult = null,
-                        livenessState = livenessVerifier.reset(),
-                        statusMessage = "识别失败：$msg"
-                    )
-                }
-                _events.trySend(msg)
+                publishMatchError(e.message ?: "未检测到清晰人脸")
             } finally {
                 if (!frameBitmap.isRecycled) frameBitmap.recycle()
             }
+        }
+    }
+
+    private fun recognizeAfterLiveness(frameBitmap: Bitmap) {
+        if (_uiState.value.isBusy) {
+            frameBitmap.recycle()
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在执行防换脸校验与 1:N 识别…") }
+            try {
+                val probe = faceEngine.extractFromBitmap(frameBitmap, returnAlignedBitmap = false)
+                val config = settingsStore.current.toCompareConfig()
+                val startEmb = startLivenessEmbedding
+                if (startEmb != null && startEmb.size == probe.encoding.size) {
+                    val (samePerson, swapDist) = LivenessVerifier.isAntiSwapPassed(
+                        startEmbedding = startEmb,
+                        endEmbedding = probe.encoding,
+                        userThreshold = config.threshold
+                    )
+                    if (!samePerson) {
+                        val reason = String.format(
+                            Locale.US,
+                            "活体防伪失败：检测到中途人员更换（距离 %.2f），请重试",
+                            swapDist
+                        )
+                        val failedState = livenessVerifier.markFailed(reason)
+                        startLivenessEmbedding = null
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                matchResult = null,
+                                livenessState = failedState,
+                                statusMessage = reason
+                            )
+                        }
+                        _events.trySend("检测到中途人员更换，请本人完整完成活体动作")
+                        return@launch
+                    }
+                }
+
+                // Reuse already-extracted embedding without duplicate ONNX inference
+                val faces = repository.getAllFaces()
+                val match = compareService.matchEmbeddingAgainstLibrary(
+                    probeEncoding = probe.encoding,
+                    enrolledFaces = faces,
+                    config = config,
+                    warnings = probe.warnings,
+                    attributes = probe.attributes
+                )
+                publishMatchSuccess(match)
+            } catch (e: Exception) {
+                publishMatchError(e.message ?: "未检测到清晰人脸")
+            } finally {
+                if (!frameBitmap.isRecycled) frameBitmap.recycle()
+            }
+        }
+    }
+
+    private fun publishMatchSuccess(match: FaceMatchResult) {
+        val attrText = match.attributes?.let { " · ${it.displayText}" }.orEmpty()
+        val msg = if (match.matchedFace != null) {
+            "识别完成：${match.matchedFace.name}（${String.format(Locale.US, "%.1f%%", match.similarity)}）$attrText"
+        } else {
+            "人脸库为空$attrText，请先录入人脸"
+        }
+        resetLivenessSession()
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                matchResult = match,
+                livenessState = livenessVerifier.currentState,
+                statusMessage = msg
+            )
+        }
+    }
+
+    private fun publishMatchError(msg: String) {
+        resetLivenessSession()
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                matchResult = null,
+                livenessState = livenessVerifier.currentState,
+                statusMessage = "识别失败：$msg"
+            )
+        }
+        _events.trySend(msg)
+    }
+
+    private fun resetLivenessSession() {
+        startLivenessEmbedding = null
+        startEmbeddingBusy.set(false)
+        livenessVerifier.reset()
+    }
+
+    private fun clearCapturedAngleSamples() {
+        _uiState.value.capturedAngleSamples.values.forEach { sample ->
+            if (!sample.alignedBitmap.isRecycled) {
+                sample.alignedBitmap.recycle()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        clearCapturedAngleSamples()
+        _uiState.value.pendingQualityOverride?.alignedBitmap?.let {
+            if (!it.isRecycled) it.recycle()
         }
     }
 }

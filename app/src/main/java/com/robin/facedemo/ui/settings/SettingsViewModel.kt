@@ -6,6 +6,7 @@ import com.robin.facedemo.data.local.AppSettingsStore
 import com.robin.facedemo.domain.model.AppSettings
 import com.robin.facedemo.domain.model.ThemeMode
 import com.robin.facedemo.domain.repository.FaceRepository
+import com.robin.facedemo.domain.service.PrivacyLockManager
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -19,7 +20,8 @@ data class SettingsUiState(
 
 class SettingsViewModel(
     private val settingsStore: AppSettingsStore,
-    faceRepository: FaceRepository
+    faceRepository: FaceRepository,
+    private val privacyLockManager: PrivacyLockManager
 ) : ViewModel() {
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -47,5 +49,18 @@ class SettingsViewModel(
 
     fun setDynamicColor(enabled: Boolean) {
         settingsStore.updateDynamicColor(enabled)
+    }
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        settingsStore.updateBiometricLock(enabled)
+        privacyLockManager.syncLockSetting(enabled)
+        if (enabled) {
+            // 开启前已完成身份验证，当前会话保持已解锁，退后台超 60 秒后自动重锁
+            privacyLockManager.markUnlocked()
+        }
+    }
+
+    fun setScreenProtectionEnabled(enabled: Boolean) {
+        settingsStore.updateScreenProtection(enabled)
     }
 }

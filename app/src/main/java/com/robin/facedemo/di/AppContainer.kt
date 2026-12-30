@@ -2,6 +2,7 @@ package com.robin.facedemo.di
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -11,6 +12,7 @@ import com.robin.facedemo.data.local.db.FaceDatabase
 import com.robin.facedemo.data.repository.FaceRepositoryImpl
 import com.robin.facedemo.domain.repository.FaceRepository
 import com.robin.facedemo.domain.service.FaceCompareService
+import com.robin.facedemo.domain.service.PrivacyLockManager
 import com.robin.facedemo.engine.FaceEngine
 import com.robin.facedemo.engine.OnnxInsightFaceEngine
 import com.robin.facedemo.ui.compare.CompareViewModel
@@ -26,6 +28,13 @@ class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
     val settingsStore: AppSettingsStore by lazy { AppSettingsStore(appContext) }
+
+    val privacyLockManager: PrivacyLockManager by lazy {
+        PrivacyLockManager(
+            initialLockEnabled = settingsStore.current.biometricLockEnabled,
+            clockMs = { SystemClock.elapsedRealtime() }
+        )
+    }
 
     val faceDatabase: FaceDatabase by lazy { FaceDatabase.create(appContext) }
 
@@ -75,7 +84,7 @@ class AppContainer(context: Context) {
                 modelClass.isAssignableFrom(FaceListViewModel::class.java) ->
                     FaceListViewModel(faceRepository, faceEngine) as T
                 modelClass.isAssignableFrom(SettingsViewModel::class.java) ->
-                    SettingsViewModel(settingsStore, faceRepository) as T
+                    SettingsViewModel(settingsStore, faceRepository, privacyLockManager) as T
                 else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
             }
         }

@@ -20,7 +20,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 将合照原图与识别标注框/姓名标签合成为高清图片并保存到系统相册（Pictures/FaceDemo）。
+ * 将合照原图合成为标注图或隐私打码图并保存到系统相册（Pictures/FaceDemo）。
  */
 object GroupPhotoExporter {
 
@@ -35,9 +35,35 @@ object GroupPhotoExporter {
 
         try {
             drawAnnotations(mutable, result)
-            insertIntoMediaStore(context, mutable)
+            insertIntoMediaStore(context, mutable, prefix = "FaceDemo_Group")
         } finally {
             mutable.recycle()
+        }
+    }
+
+    suspend fun saveMaskedToGallery(
+        context: Context,
+        photoUri: Uri,
+        result: GroupPhotoResult,
+        maskedIndices: Set<Int>,
+        style: MaskStyle
+    ): Uri = withContext(Dispatchers.IO) {
+        val base = ImageDecoder.decodeUri(context, photoUri, maxSidePx = 1600)
+        val masked = try {
+            GroupPhotoMasker.applyMasks(
+                source = base,
+                faces = result.faces,
+                maskedIndices = maskedIndices,
+                style = style
+            )
+        } finally {
+            base.recycle()
+        }
+
+        try {
+            insertIntoMediaStore(context, masked, prefix = "FaceDemo_Masked")
+        } finally {
+            masked.recycle()
         }
     }
 
@@ -104,9 +130,9 @@ object GroupPhotoExporter {
         }
     }
 
-    private fun insertIntoMediaStore(context: Context, bitmap: Bitmap): Uri {
+    private fun insertIntoMediaStore(context: Context, bitmap: Bitmap, prefix: String): Uri {
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val displayName = "FaceDemo_Group_$ts.jpg"
+        val displayName = "${prefix}_$ts.jpg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
