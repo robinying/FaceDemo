@@ -4,13 +4,20 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.robin.facedemo.data.local.AppSettingsStore
+import com.robin.facedemo.domain.model.Conclusion
 import com.robin.facedemo.domain.model.FaceAttributes
 import com.robin.facedemo.domain.model.FaceMatchResult
 import com.robin.facedemo.domain.model.FaceQualityReport
+import com.robin.facedemo.domain.model.HistoryType
 import com.robin.facedemo.domain.model.NormalizedRect
+import com.robin.facedemo.domain.model.RecognitionHistoryItem
 import com.robin.facedemo.domain.repository.FaceRepository
+import com.robin.facedemo.domain.repository.HistoryRepository
+import com.robin.facedemo.domain.service.ContinuousRecognitionCoordinator
+import com.robin.facedemo.domain.service.EmbeddingIndexCache
 import com.robin.facedemo.domain.service.EnrollmentStep
 import com.robin.facedemo.domain.service.FaceCompareService
+import com.robin.facedemo.domain.service.LiveFaceMatchInfo
 import com.robin.facedemo.domain.service.LivenessState
 import com.robin.facedemo.domain.service.LivenessVerifier
 import com.robin.facedemo.domain.service.MultiAngleEnrollmentController
@@ -25,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -35,6 +43,12 @@ enum class CameraFilterType(val label: String) {
     SKETCH("素描"),
     OIL("油画"),
     SEPIA("复古")
+}
+
+enum class ScanCameraMode(val label: String) {
+    MANUAL("手动"),
+    CONTINUOUS("连续识别"),
+    CHECK_IN("签到打卡")
 }
 
 data class PendingQualityOverride(
@@ -60,7 +74,17 @@ data class TrackedFaceOverlay(
     val hint: String? = null
 )
 
+data class LiveFaceOverlayItem(
+    val trackingId: Int,
+    val box: NormalizedRect,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val isGoodPose: Boolean,
+    val match: LiveFaceMatchInfo? = null
+)
+
 data class FaceScanUiState(
+    val cameraMode: ScanCameraMode = ScanCameraMode.MANUAL,
     val statusMessage: String = "准备就绪，正对镜头即可录入或识别",
     val isBusy: Boolean = false,
     val selectedFilter: CameraFilterType = CameraFilterType.NONE,
@@ -71,6 +95,8 @@ data class FaceScanUiState(
     val capturedAngleSamples: Map<EnrollmentStep, CapturedAngleSample> = emptyMap(),
     val isCapturingAngle: Boolean = false,
     val trackedFace: TrackedFaceOverlay? = null,
+    val liveFaces: List<LiveFaceOverlayItem> = emptyList(),
+    val todayCheckInCount: Int = 0,
     val enrolledCount: Int = 0,
     val matchResult: FaceMatchResult? = null,
     val pendingQualityOverride: PendingQualityOverride? = null
@@ -80,7 +106,9 @@ class FaceScanViewModel(
     private val repository: FaceRepository,
     private val faceEngine: FaceEngine,
     private val compareService: FaceCompareService,
-    private val settingsStore: AppSettingsStore
+    private val settingsStore: AppSettingsStore,
+    private val historyRepository: HistoryRepository,
+    private val indexCache: EmbeddingIndexCache
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(FaceScanUiState())
@@ -89,8 +117,12 @@ class FaceScanViewModel(
     private val _events = Channel<String>(Channel.BUFFERED)
     val events: Flow<String> = _events.receiveAsFlow()
 
+    private val _checkInChimes = Channel<String>(Channel.BUFFERED)
+    val checkInChimes: Flow<String> = _checkInChimes.receiveAsFlow()
+
     private val livenessVerifier = LivenessVerifier()
     private val multiAngleController = MultiAngleEnrollmentController()
+    private val continuousCoordinator = ContinuousRecognitionCoordinator()
     private val liveFrameBusy = AtomicBoolean(false)
     private val startEmbeddingBusy = AtomicBoolean(false)
 
@@ -100,14 +132,47 @@ class FaceScanViewModel(
     init {
         viewModelScope.launch {
             repository.facesFlow.collect { faces ->
+                indexCache.update(faces)
                 _uiState.update { it.copy(enrolledCount = faces.size) }
             }
         }
         viewModelScope.launch {
+            historyRepository.observeTodayCheckInCount(startOfTodayMs()).collect { count ->
+                _uiState.update { it.copy(todayCheckInCount = count) }
+            }
+        }
+        viewModelScope.launch {
             try {
-                repository.getAllFaces()
+                val faces = repository.getAllFaces()
+                indexCache.update(faces)
             } catch (_: Exception) {
             }
+        }
+    }
+
+    fun setCameraMode(mode: ScanCameraMode) {
+        if (_uiState.value.cameraMode == mode) return
+        resetLivenessSession()
+        clearCapturedAngleSamples()
+        val resetMulti = multiAngleController.reset()
+        continuousCoordinator.clearTracks()
+
+        val msg = when (mode) {
+            ScanCameraMode.MANUAL -> "准备就绪，正对镜头即可录入或识别"
+            ScanCameraMode.CONTINUOUS -> "连续识别中：支持最多 4 人同框实时 AR 名牌"
+            ScanCameraMode.CHECK_IN -> "签到打卡已开启：识别命中自动记账（5 分钟防重）"
+        }
+        _uiState.update {
+            it.copy(
+                cameraMode = mode,
+                livenessState = livenessVerifier.currentState,
+                multiAngleState = resetMulti,
+                capturedAngleSamples = emptyMap(),
+                trackedFace = null,
+                liveFaces = emptyList(),
+                matchResult = null,
+                statusMessage = msg
+            )
         }
     }
 
@@ -116,7 +181,8 @@ class FaceScanViewModel(
     }
 
     fun toggleCameraLens() {
-        _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera) }
+        continuousCoordinator.clearTracks()
+        _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera, liveFaces = emptyList()) }
     }
 
     fun toggleLivenessEnabled() {
@@ -156,7 +222,7 @@ class FaceScanViewModel(
         }
     }
 
-    // --- A3: 3-Step Multi-Angle Guided Enrollment ---
+    // --- 3-Step Multi-Angle Guided Enrollment ---
 
     fun startMultiAngleEnrollment() {
         if (_uiState.value.isBusy) return
@@ -165,6 +231,7 @@ class FaceScanViewModel(
         val started = multiAngleController.start()
         _uiState.update {
             it.copy(
+                cameraMode = ScanCameraMode.MANUAL,
                 livenessState = livenessVerifier.currentState,
                 multiAngleState = started,
                 capturedAngleSamples = emptyMap(),
@@ -261,9 +328,8 @@ class FaceScanViewModel(
 
     /**
      * 相机分析线程周期性回调：
-     * 1. 更新实时人脸追踪框与姿态引导；
-     * 2. 多角度建档激活时驱动 3 步自动抓拍；
-     * 3. 活体检测激活时捕获初始身份帧并推进 2 步动作与 10 秒倒计时，通过后防换脸并 1:N 识别。
+     * - CONTINUOUS / CHECK_IN：最多 4 人同框追踪 + trackingId 1.5s 缓存推理 + AR 名牌 + 5 分钟防重打卡；
+     * - MANUAL：单人脸追踪框 + 3 步多角度自动建档 + 2 步活体防换脸。
      */
     fun onLiveTrackingFrame(frameSnapshot: Bitmap) {
         val current = _uiState.value
@@ -280,6 +346,12 @@ class FaceScanViewModel(
             var keepFrameForRecognition = false
             var keepFrameForMultiAngleStep: EnrollmentStep? = null
             try {
+                val mode = _uiState.value.cameraMode
+                if (mode != ScanCameraMode.MANUAL) {
+                    processMultiFaceContinuousFrame(frameSnapshot, isCheckInMode = (mode == ScanCameraMode.CHECK_IN))
+                    return@launch
+                }
+
                 val obs = faceEngine.observeLiveFrame(frameSnapshot)
                 val tracked = if (obs.facePresent && obs.boundingBox != null && obs.frameWidth > 0) {
                     val goodPose = if (_uiState.value.multiAngleState.isActive) {
@@ -316,7 +388,6 @@ class FaceScanViewModel(
                     }
                     keepFrameForMultiAngleStep = tick.shouldCaptureStep
                 } else if (_uiState.value.livenessState.isActive) {
-                    // Capture initial frame embedding once for anti-swap verification
                     if (obs.facePresent &&
                         startLivenessEmbedding == null &&
                         startEmbeddingBusy.compareAndSet(false, true)
@@ -366,6 +437,125 @@ class FaceScanViewModel(
         }
     }
 
+    private suspend fun processMultiFaceContinuousFrame(
+        frameSnapshot: Bitmap,
+        isCheckInMode: Boolean
+    ) {
+        val multi = faceEngine.observeMultiLiveFrame(
+            frameSnapshot,
+            maxFaces = ContinuousRecognitionCoordinator.MAX_FACES_PER_FRAME
+        )
+        if (multi.faces.isEmpty()) {
+            _uiState.update { it.copy(liveFaces = emptyList(), trackedFace = null) }
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val config = settingsStore.current.toCompareConfig()
+        val snapshot = indexCache.currentSnapshot
+
+        val keyedFaces = multi.faces.mapIndexed { idx, tracked ->
+            val stableId = tracked.trackingId ?: -(idx + 1)
+            stableId to tracked.detected
+        }
+        val needInferenceIds = continuousCoordinator
+            .selectTrackingIdsNeedingInference(keyedFaces.map { it.first }, nowMs)
+            .toHashSet()
+
+        val overlays = ArrayList<LiveFaceOverlayItem>(keyedFaces.size)
+        var newlyCheckedInName: String? = null
+
+        for ((trackId, detected) in keyedFaces) {
+            if (trackId in needInferenceIds && !snapshot.isEmpty) {
+                try {
+                    val emb = faceEngine.extractEmbeddingForDetectedFace(frameSnapshot, detected)
+                    val top = compareService.rankPersonCandidates(emb, snapshot, config, topK = 1).firstOrNull()
+                    val matchInfo = if (top != null && top.conclusion != Conclusion.DIFFERENT) {
+                        val checkedIn = if (isCheckInMode && continuousCoordinator.tryAcquireCheckIn(top.personId, nowMs)) {
+                            recordHistorySafely(
+                                RecognitionHistoryItem(
+                                    type = HistoryType.CHECK_IN,
+                                    personId = top.personId,
+                                    personName = top.personName,
+                                    similarity = top.similarity,
+                                    distance = top.distance,
+                                    threshold = config.threshold,
+                                    summary = "签到打卡成功：${top.personName}",
+                                    createdAt = nowMs
+                                )
+                            )
+                            newlyCheckedInName = top.personName
+                            true
+                        } else {
+                            isCheckInMode && continuousCoordinator.isInCheckInCooldown(top.personId, nowMs)
+                        }
+                        LiveFaceMatchInfo(
+                            personId = top.personId,
+                            personName = top.personName,
+                            similarity = top.similarity,
+                            distance = top.distance,
+                            conclusion = top.conclusion,
+                            isCheckedInCooldown = checkedIn
+                        )
+                    } else {
+                        LiveFaceMatchInfo(
+                            personId = null,
+                            personName = null,
+                            similarity = top?.similarity ?: 0f,
+                            distance = top?.distance ?: 2f,
+                            conclusion = Conclusion.DIFFERENT,
+                            isCheckedInCooldown = false
+                        )
+                    }
+                    continuousCoordinator.putRecognitionResult(trackId, matchInfo, nowMs)
+                } catch (_: Exception) {
+                }
+            }
+
+            val cached = continuousCoordinator.getCachedResult(trackId, nowMs)
+            val box = NormalizedRect(
+                left = (detected.boundingBox.left.toFloat() / multi.frameWidth).coerceIn(0f, 1f),
+                top = (detected.boundingBox.top.toFloat() / multi.frameHeight).coerceIn(0f, 1f),
+                right = (detected.boundingBox.right.toFloat() / multi.frameWidth).coerceIn(0f, 1f),
+                bottom = (detected.boundingBox.bottom.toFloat() / multi.frameHeight).coerceIn(0f, 1f)
+            )
+            val goodPose = abs(detected.pose.yaw) <= FaceQualityEvaluator.MAX_YAW_DEG &&
+                abs(detected.pose.pitch) <= FaceQualityEvaluator.MAX_PITCH_DEG &&
+                abs(detected.pose.roll) <= FaceQualityEvaluator.MAX_ROLL_DEG
+
+            overlays.add(
+                LiveFaceOverlayItem(
+                    trackingId = trackId,
+                    box = box,
+                    frameWidth = multi.frameWidth,
+                    frameHeight = multi.frameHeight,
+                    isGoodPose = goodPose,
+                    match = cached
+                )
+            )
+        }
+
+        val recognizedNames = overlays.mapNotNull { it.match?.personName }.distinct()
+        val statusText = when {
+            snapshot.isEmpty -> "本地人脸库为空，请先在手动模式录入人脸"
+            newlyCheckedInName != null -> "打卡成功：$newlyCheckedInName"
+            recognizedNames.isNotEmpty() -> {
+                val prefix = if (isCheckInMode) "签到模式" else "实时识别"
+                "$prefix：${recognizedNames.joinToString("、")}"
+            }
+            else -> if (isCheckInMode) "签到模式：检测到 ${overlays.size} 人（未匹配）" else "连续识别：检测到 ${overlays.size} 人（未知）"
+        }
+
+        _uiState.update {
+            it.copy(
+                liveFaces = overlays,
+                trackedFace = null,
+                statusMessage = statusText
+            )
+        }
+        newlyCheckedInName?.let { _checkInChimes.trySend("签到成功：$it") }
+    }
+
     private fun captureStartLivenessEmbedding(frameCopy: Bitmap) {
         viewModelScope.launch {
             try {
@@ -374,7 +564,6 @@ class FaceScanViewModel(
                     startLivenessEmbedding = res.encoding
                 }
             } catch (_: Exception) {
-                // Allow retry on subsequent frame if extraction failed
                 startEmbeddingBusy.set(false)
             } finally {
                 if (!frameCopy.isRecycled) frameCopy.recycle()
@@ -551,13 +740,14 @@ class FaceScanViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, statusMessage = "正在端侧推理比对…") }
             try {
+                val config = settingsStore.current.toCompareConfig()
                 val faces = repository.getAllFaces()
                 val match = compareService.matchAgainstLibrary(
                     frameBitmap = frameBitmap,
                     enrolledFaces = faces,
-                    config = settingsStore.current.toCompareConfig()
+                    config = config
                 )
-                publishMatchSuccess(match)
+                publishMatchSuccess(match, config.threshold)
             } catch (e: Exception) {
                 publishMatchError(e.message ?: "未检测到清晰人脸")
             } finally {
@@ -605,7 +795,6 @@ class FaceScanViewModel(
                     }
                 }
 
-                // Reuse already-extracted embedding without duplicate ONNX inference
                 val faces = repository.getAllFaces()
                 val match = compareService.matchEmbeddingAgainstLibrary(
                     probeEncoding = probe.encoding,
@@ -614,7 +803,7 @@ class FaceScanViewModel(
                     warnings = probe.warnings,
                     attributes = probe.attributes
                 )
-                publishMatchSuccess(match)
+                publishMatchSuccess(match, config.threshold)
             } catch (e: Exception) {
                 publishMatchError(e.message ?: "未检测到清晰人脸")
             } finally {
@@ -623,12 +812,27 @@ class FaceScanViewModel(
         }
     }
 
-    private fun publishMatchSuccess(match: FaceMatchResult) {
+    private fun publishMatchSuccess(match: FaceMatchResult, threshold: Float) {
         val attrText = match.attributes?.let { " · ${it.displayText}" }.orEmpty()
         val msg = if (match.matchedFace != null) {
             "识别完成：${match.matchedFace.name}（${String.format(Locale.US, "%.1f%%", match.similarity)}）$attrText"
         } else {
             "人脸库为空$attrText，请先录入人脸"
+        }
+        if (match.matchedFace != null) {
+            viewModelScope.launch {
+                recordHistorySafely(
+                    RecognitionHistoryItem(
+                        type = HistoryType.CAMERA_MATCH,
+                        personId = match.matchedFace.personId,
+                        personName = match.matchedFace.name,
+                        similarity = match.similarity,
+                        distance = match.distance,
+                        threshold = threshold,
+                        summary = "实时识别：${match.matchedFace.name}（${match.conclusion.label}）"
+                    )
+                )
+            }
         }
         resetLivenessSession()
         _uiState.update {
@@ -652,6 +856,22 @@ class FaceScanViewModel(
             )
         }
         _events.trySend(msg)
+    }
+
+    private suspend fun recordHistorySafely(item: RecognitionHistoryItem) {
+        try {
+            historyRepository.record(item)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startOfTodayMs(): Long {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
     }
 
     private fun resetLivenessSession() {

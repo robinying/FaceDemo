@@ -39,12 +39,14 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -53,6 +55,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,8 +78,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.robin.facedemo.domain.model.Face
+import com.robin.facedemo.domain.service.DuplicateCheckResult
 import com.robin.facedemo.ui.components.WarningBanner
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,8 +99,8 @@ fun FaceLibraryScreen(
     var renamingTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) viewModel.importFromUri(uri) }
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris -> if (uris.isNotEmpty()) viewModel.importFromUris(uris) }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { msg ->
@@ -313,6 +318,35 @@ fun FaceLibraryScreen(
 
     state.pendingImport?.let { pending ->
         var personName by remember(pending) { mutableStateOf("") }
+        val inspection = remember(pending, personName) {
+            viewModel.inspectPendingImportForName(personName)
+        }
+        val dynamicWarnings = buildList {
+            addAll(pending.warnings)
+            when (val res = inspection.result) {
+                is DuplicateCheckResult.SamePersonDuplicate -> {
+                    add(
+                        String.format(
+                            Locale.US,
+                            "与「%s」已有样本高度雷同（距离 %.3f），建议避免重复入库",
+                            res.personName,
+                            res.distance
+                        )
+                    )
+                }
+                is DuplicateCheckResult.OtherPersonConflict -> {
+                    add(
+                        String.format(
+                            Locale.US,
+                            "疑似与已有人员「%s」为同一人（相似度 %.1f%%）",
+                            res.existingPersonName,
+                            res.similarity
+                        )
+                    )
+                }
+                DuplicateCheckResult.Clean -> Unit
+            }
+        }
         AlertDialog(
             onDismissRequest = { viewModel.dismissPendingImport() },
             title = { Text("保存对齐人脸") },
@@ -336,8 +370,15 @@ fun FaceLibraryScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (pending.warnings.isNotEmpty()) {
-                        WarningBanner(warnings = pending.warnings)
+                    if (dynamicWarnings.isNotEmpty()) {
+                        WarningBanner(warnings = dynamicWarnings)
+                    }
+                    val suggested = inspection.suggestedPersonName
+                    if (!suggested.isNullOrBlank() && !suggested.equals(personName.trim(), ignoreCase = true)) {
+                        SuggestionChip(
+                            onClick = { personName = suggested },
+                            label = { Text("一键归入「$suggested」") }
+                        )
                     }
                     OutlinedTextField(
                         value = personName,
@@ -358,6 +399,104 @@ fun FaceLibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissPendingImport() }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    state.batchImport?.let { batch ->
+        var fallbackName by remember(batch.totalCount) { mutableStateOf("") }
+        var useAutoSuggest by remember(batch.totalCount) { mutableStateOf(true) }
+        var skipDuplicates by remember(batch.totalCount) { mutableStateOf(true) }
+        val matchedSuggestCount = batch.candidates.count { !it.suggestedName.isNullOrBlank() }
+        val dupCount = batch.candidates.count { it.isDuplicateOfExisting }
+
+        AlertDialog(
+            onDismissRequest = { if (!batch.isSaving) viewModel.dismissBatchImport() },
+            title = { Text("批量相册导入（${batch.totalCount} 张）") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (batch.isScanning) {
+                        Text(
+                            text = "正在解析人脸与检测重复（${batch.scannedCount}/${batch.totalCount}）…",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        LinearProgressIndicator(
+                            progress = {
+                                if (batch.totalCount > 0) batch.scannedCount.toFloat() / batch.totalCount else 0f
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = "有效人脸 ${batch.candidates.size} 张 · 无人脸跳过 ${batch.failedCount} 张 · 自动匹配 $matchedSuggestCount 张 · 疑似重复 $dupCount 张",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Checkbox(
+                                checked = useAutoSuggest,
+                                onCheckedChange = { useAutoSuggest = it }
+                            )
+                            Text(
+                                text = "优先归入库内高匹配人员（未匹配归入下方姓名）",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Checkbox(
+                                checked = skipDuplicates,
+                                onCheckedChange = { skipDuplicates = it }
+                            )
+                            Text(
+                                text = "自动跳过同人高度重复样本（距离 < 0.12）",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        OutlinedTextField(
+                            value = fallbackName,
+                            onValueChange = { fallbackName = it },
+                            label = {
+                                Text(if (useAutoSuggest) "未匹配人脸的默认姓名" else "统一归入人员姓名")
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.confirmBatchImport(
+                            fallbackName = fallbackName,
+                            useAutoSuggestedNames = useAutoSuggest,
+                            skipDuplicates = skipDuplicates
+                        )
+                    },
+                    enabled = !batch.isScanning &&
+                        !batch.isSaving &&
+                        batch.candidates.isNotEmpty() &&
+                        (fallbackName.isNotBlank() || (useAutoSuggest && matchedSuggestCount > 0))
+                ) {
+                    Text(if (batch.isSaving) "保存中…" else "批量入库")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissBatchImport() },
+                    enabled = !batch.isSaving
+                ) {
                     Text("取消")
                 }
             }

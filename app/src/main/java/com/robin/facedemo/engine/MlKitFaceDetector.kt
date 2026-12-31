@@ -25,6 +25,11 @@ data class DetectedFaceInfo(
     val smilingProb: Float? = null
 )
 
+data class LiveTrackedFace(
+    val trackingId: Int?,
+    val detected: DetectedFaceInfo
+)
+
 class MlKitFaceDetector : Closeable {
 
     private val detector: FaceDetector by lazy {
@@ -37,8 +42,19 @@ class MlKitFaceDetector : Closeable {
         FaceDetection.getClient(options)
     }
 
+    private val liveTrackerDetector: FaceDetector by lazy {
+        val options = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+            .enableTracking()
+            .setMinFaceSize(0.08f)
+            .build()
+        FaceDetection.getClient(options)
+    }
+
     suspend fun detectPrimaryFace(bitmap: Bitmap): DetectedFaceInfo {
-        val faces = processRaw(bitmap)
+        val faces = processRaw(detector, bitmap)
         if (faces.isEmpty()) {
             throw FaceCompareException.NoFaceDetectedException()
         }
@@ -52,7 +68,7 @@ class MlKitFaceDetector : Closeable {
 
     suspend fun detectPrimaryFaceOrNull(bitmap: Bitmap): DetectedFaceInfo? {
         val faces = try {
-            processRaw(bitmap)
+            processRaw(detector, bitmap)
         } catch (_: Exception) {
             return null
         }
@@ -62,7 +78,7 @@ class MlKitFaceDetector : Closeable {
     }
 
     suspend fun detectAllFaces(bitmap: Bitmap): List<DetectedFaceInfo> {
-        val faces = processRaw(bitmap)
+        val faces = processRaw(detector, bitmap)
         if (faces.isEmpty()) {
             throw FaceCompareException.NoFaceDetectedException()
         }
@@ -71,10 +87,31 @@ class MlKitFaceDetector : Closeable {
             .map { face -> toDetectedFaceInfo(face, faces.size, mutableListOf()) }
     }
 
-    private suspend fun processRaw(bitmap: Bitmap): List<Face> {
+    /**
+     * 相机连续识别 / 打卡专用轻量级多人脸追踪（开启 ML Kit enableTracking()，单帧上限 maxFaces）。
+     */
+    suspend fun detectAllFacesLive(bitmap: Bitmap, maxFaces: Int = 4): List<LiveTrackedFace> {
+        val faces = try {
+            processRaw(liveTrackerDetector, bitmap)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        if (faces.isEmpty()) return emptyList()
+        return faces
+            .sortedByDescending { it.boundingBox.width() * it.boundingBox.height() }
+            .take(maxFaces)
+            .map { face ->
+                LiveTrackedFace(
+                    trackingId = face.trackingId,
+                    detected = toDetectedFaceInfo(face, faces.size, mutableListOf())
+                )
+            }
+    }
+
+    private suspend fun processRaw(client: FaceDetector, bitmap: Bitmap): List<Face> {
         val inputImage = InputImage.fromBitmap(bitmap, 0)
         return try {
-            detector.process(inputImage).await()
+            client.process(inputImage).await()
         } catch (e: Exception) {
             throw FaceCompareException.EngineException("ML Kit 人脸检测失败: ${e.message}", e)
         }
@@ -117,6 +154,13 @@ class MlKitFaceDetector : Closeable {
     }
 
     override fun close() {
-        detector.close()
+        try {
+            detector.close()
+        } catch (_: Exception) {
+        }
+        try {
+            liveTrackerDetector.close()
+        } catch (_: Exception) {
+        }
     }
 }

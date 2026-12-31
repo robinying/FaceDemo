@@ -6,16 +6,21 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.robin.facedemo.data.backup.FaceLibraryBackupManager
 import com.robin.facedemo.data.local.AppSettingsStore
 import com.robin.facedemo.data.local.FaceStorage
 import com.robin.facedemo.data.local.db.FaceDatabase
 import com.robin.facedemo.data.repository.FaceRepositoryImpl
+import com.robin.facedemo.data.repository.HistoryRepositoryImpl
 import com.robin.facedemo.domain.repository.FaceRepository
+import com.robin.facedemo.domain.repository.HistoryRepository
+import com.robin.facedemo.domain.service.EmbeddingIndexCache
 import com.robin.facedemo.domain.service.FaceCompareService
 import com.robin.facedemo.domain.service.PrivacyLockManager
 import com.robin.facedemo.engine.FaceEngine
 import com.robin.facedemo.engine.OnnxInsightFaceEngine
 import com.robin.facedemo.ui.compare.CompareViewModel
+import com.robin.facedemo.ui.history.HistoryViewModel
 import com.robin.facedemo.ui.list.FaceListViewModel
 import com.robin.facedemo.ui.scan.FaceScanViewModel
 import com.robin.facedemo.ui.settings.SettingsViewModel
@@ -44,12 +49,22 @@ class AppContainer(context: Context) {
         FaceRepositoryImpl(faceDatabase.faceDao(), faceStorage)
     }
 
+    val historyRepository: HistoryRepository by lazy {
+        HistoryRepositoryImpl(faceDatabase.historyDao())
+    }
+
+    val embeddingIndexCache: EmbeddingIndexCache by lazy { EmbeddingIndexCache() }
+
+    val backupManager: FaceLibraryBackupManager by lazy {
+        FaceLibraryBackupManager(appContext, faceDatabase.faceDao(), faceStorage)
+    }
+
     val faceEngine: FaceEngine by lazy {
         OnnxInsightFaceEngine(appContext)
     }
 
     val faceCompareService: FaceCompareService by lazy {
-        FaceCompareService(faceEngine)
+        FaceCompareService(engine = faceEngine, indexCache = embeddingIndexCache)
     }
 
     val uriDisplayNameResolver: UriDisplayNameResolver = UriDisplayNameResolver { uri ->
@@ -75,16 +90,41 @@ class AppContainer(context: Context) {
                     CompareViewModel(
                         appContext = appContext,
                         compareService = faceCompareService,
+                        faceEngine = faceEngine,
                         faceRepository = faceRepository,
+                        historyRepository = historyRepository,
+                        indexCache = embeddingIndexCache,
                         settingsStore = settingsStore,
                         displayNameResolver = uriDisplayNameResolver
                     ) as T
                 modelClass.isAssignableFrom(FaceScanViewModel::class.java) ->
-                    FaceScanViewModel(faceRepository, faceEngine, faceCompareService, settingsStore) as T
+                    FaceScanViewModel(
+                        repository = faceRepository,
+                        faceEngine = faceEngine,
+                        compareService = faceCompareService,
+                        settingsStore = settingsStore,
+                        historyRepository = historyRepository,
+                        indexCache = embeddingIndexCache
+                    ) as T
                 modelClass.isAssignableFrom(FaceListViewModel::class.java) ->
-                    FaceListViewModel(faceRepository, faceEngine) as T
+                    FaceListViewModel(
+                        repository = faceRepository,
+                        faceEngine = faceEngine,
+                        settingsStore = settingsStore,
+                        indexCache = embeddingIndexCache
+                    ) as T
                 modelClass.isAssignableFrom(SettingsViewModel::class.java) ->
-                    SettingsViewModel(settingsStore, faceRepository, privacyLockManager) as T
+                    SettingsViewModel(
+                        settingsStore = settingsStore,
+                        faceRepository = faceRepository,
+                        privacyLockManager = privacyLockManager,
+                        backupManager = backupManager
+                    ) as T
+                modelClass.isAssignableFrom(HistoryViewModel::class.java) ->
+                    HistoryViewModel(
+                        appContext = appContext,
+                        historyRepository = historyRepository
+                    ) as T
                 else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
             }
         }

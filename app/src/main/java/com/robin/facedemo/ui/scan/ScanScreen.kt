@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,6 +42,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -45,14 +50,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FaceRetouchingNatural
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +69,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -82,16 +91,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.robin.facedemo.domain.model.Conclusion
 import com.robin.facedemo.domain.model.FaceMatchResult
 import com.robin.facedemo.domain.service.EnrollmentStep
 import com.robin.facedemo.domain.service.LivenessState
@@ -110,13 +123,16 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScanScreen(
     viewModel: FaceScanViewModel,
+    onOpenHistory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val haptic = LocalHapticFeedback.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -158,8 +174,12 @@ fun ScanScreen(
         useFrontRef.set(state.useFrontCamera)
     }
 
-    LaunchedEffect(state.livenessState.isActive, state.multiAngleState.isActive) {
-        fastSampleActiveRef.set(state.livenessState.isActive || state.multiAngleState.isActive)
+    LaunchedEffect(state.livenessState.isActive, state.multiAngleState.isActive, state.cameraMode) {
+        fastSampleActiveRef.set(
+            state.livenessState.isActive ||
+                state.multiAngleState.isActive ||
+                state.cameraMode != ScanCameraMode.MANUAL
+        )
     }
 
     LaunchedEffect(hasCameraPermission) {
@@ -170,6 +190,14 @@ fun ScanScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.checkInChimes.collect { msg ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            playCheckInToneSafely()
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -290,11 +318,19 @@ fun ScanScreen(
                     }
                 }
 
-                state.trackedFace?.let { tracked ->
-                    FaceTrackingOverlayCanvas(
-                        tracked = tracked,
+                if (state.cameraMode != ScanCameraMode.MANUAL && state.liveFaces.isNotEmpty()) {
+                    MultiFaceArOverlay(
+                        faces = state.liveFaces,
+                        isCheckInMode = state.cameraMode == ScanCameraMode.CHECK_IN,
                         modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    state.trackedFace?.let { tracked ->
+                        FaceTrackingOverlayCanvas(
+                            tracked = tracked,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             } else {
                 Column(
@@ -321,7 +357,7 @@ fun ScanScreen(
                 }
             }
 
-            // 顶部悬浮状态栏 + 活体/多角度引导卡 + 前后摄切换
+            // 顶部悬浮状态栏 + 历史/前后摄按钮 + 打卡统计 / 引导卡片
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -368,18 +404,61 @@ fun ScanScreen(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                            shape = CircleShape
+                        ) {
+                            IconButton(onClick = onOpenHistory) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = "识别与打卡历史",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                            shape = CircleShape
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.toggleCameraLens() },
+                                enabled = hasCameraPermission
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cameraswitch,
+                                    contentDescription = "切换前后摄像头",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.cameraMode == ScanCameraMode.CHECK_IN) {
+                    val extended = LocalExtendedColors.current
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                        shape = CircleShape
+                        color = extended.highMatchContainer.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable(onClick = onOpenHistory)
                     ) {
-                        IconButton(
-                            onClick = { viewModel.toggleCameraLens() },
-                            enabled = hasCameraPermission
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Cameraswitch,
-                                contentDescription = "切换前后摄像头",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = extended.highMatch,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "今日已签到 ${state.todayCheckInCount} 人 · 点击查看记录",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = extended.highMatch
                             )
                         }
                     }
@@ -402,7 +481,7 @@ fun ScanScreen(
                 }
             }
 
-            // 底部控制面板与识别结果卡片（含 Top-3 候选人展开）
+            // 底部控制面板与识别结果卡片
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -410,8 +489,10 @@ fun ScanScreen(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                state.matchResult?.let { match ->
-                    MatchResultWithTopCandidatesCard(match = match)
+                if (state.cameraMode == ScanCameraMode.MANUAL) {
+                    state.matchResult?.let { match ->
+                        MatchResultWithTopCandidatesCard(match = match)
+                    }
                 }
 
                 Surface(
@@ -425,108 +506,141 @@ fun ScanScreen(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(horizontal = 2.dp)
-                        ) {
-                            item {
-                                FilterChip(
-                                    selected = state.livenessEnabled,
-                                    onClick = { viewModel.toggleLivenessEnabled() },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.VerifiedUser,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
+                        // 3-mode camera switcher: 手动 / 连续识别 / 签到打卡
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            ScanCameraMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = state.cameraMode == mode,
+                                    onClick = { viewModel.setCameraMode(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(
+                                        index = idx,
+                                        count = ScanCameraMode.entries.size
+                                    ),
+                                    label = {
+                                        Text(
+                                            text = mode.label,
+                                            maxLines = 1,
+                                            style = MaterialTheme.typography.labelMedium
                                         )
-                                    },
-                                    label = { Text("活体校验") }
-                                )
-                            }
-                            items(CameraFilterType.entries) { filter ->
-                                FilterChip(
-                                    selected = state.selectedFilter == filter,
-                                    onClick = { viewModel.setFilter(filter) },
-                                    label = { Text(filter.label) }
+                                    }
                                 )
                             }
                         }
 
-                        val actionsEnabled = !state.isBusy &&
-                            !state.livenessState.isActive &&
-                            !state.multiAngleState.isActive &&
-                            hasCameraPermission
+                        if (state.cameraMode == ScanCameraMode.MANUAL) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp)
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = state.livenessEnabled,
+                                        onClick = { viewModel.toggleLivenessEnabled() },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.VerifiedUser,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = { Text("活体校验") }
+                                    )
+                                }
+                                items(CameraFilterType.entries) { filter ->
+                                    FilterChip(
+                                        selected = state.selectedFilter == filter,
+                                        onClick = { viewModel.setFilter(filter) },
+                                        label = { Text(filter.label) }
+                                    )
+                                }
+                            }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
+                            val actionsEnabled = !state.isBusy &&
+                                !state.livenessState.isActive &&
+                                !state.multiAngleState.isActive &&
+                                hasCameraPermission
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val snapshot = copyLatestFrame(latestCleanFrame)
+                                        if (snapshot != null) {
+                                            pendingEnrollBitmap?.recycle()
+                                            pendingEnrollBitmap = snapshot
+                                            showEnrollDialog = true
+                                        } else {
+                                            viewModel.setStatus("尚未获取到相机画面，请稍候")
+                                        }
+                                    },
+                                    enabled = actionsEnabled,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PersonAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("快速录入", maxLines = 1)
+                                }
+
+                                FilledTonalButton(
+                                    onClick = { viewModel.startMultiAngleEnrollment() },
+                                    enabled = actionsEnabled,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.BurstMode,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("多角度建档", maxLines = 1)
+                                }
+                            }
+
+                            Button(
                                 onClick = {
-                                    val snapshot = copyLatestFrame(latestCleanFrame)
-                                    if (snapshot != null) {
-                                        pendingEnrollBitmap?.recycle()
-                                        pendingEnrollBitmap = snapshot
-                                        showEnrollDialog = true
+                                    if (state.livenessEnabled) {
+                                        viewModel.startLivenessForRecognition()
                                     } else {
-                                        viewModel.setStatus("尚未获取到相机画面，请稍候")
+                                        val snapshot = copyLatestFrame(latestCleanFrame)
+                                        if (snapshot != null) {
+                                            viewModel.recognizeFromFrame(snapshot)
+                                        } else {
+                                            viewModel.setStatus("尚未获取到相机画面，请稍候")
+                                        }
                                     }
                                 },
                                 enabled = actionsEnabled,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .height(48.dp),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.PersonAdd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("快速录入", maxLines = 1)
+                                Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (state.livenessEnabled) "开始 2 步活体识别" else "立即识别")
                             }
-
-                            FilledTonalButton(
-                                onClick = { viewModel.startMultiAngleEnrollment() },
-                                enabled = actionsEnabled,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.BurstMode,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("多角度建档", maxLines = 1)
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                if (state.livenessEnabled) {
-                                    viewModel.startLivenessForRecognition()
+                        } else {
+                            Text(
+                                text = if (state.cameraMode == ScanCameraMode.CHECK_IN) {
+                                    "自动追踪最多 4 人，命中即记账并开启 5 分钟防重冷却（本地库 ${state.enrolledCount} 条样本）"
                                 } else {
-                                    val snapshot = copyLatestFrame(latestCleanFrame)
-                                    if (snapshot != null) {
-                                        viewModel.recognizeFromFrame(snapshot)
-                                    } else {
-                                        viewModel.setStatus("尚未获取到相机画面，请稍候")
-                                    }
-                                }
-                            },
-                            enabled = actionsEnabled,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(Icons.Rounded.FaceRetouchingNatural, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (state.livenessEnabled) "开始 2 步活体识别" else "立即识别")
+                                    "实时自动追踪最多 4 人并绘制 AR 名牌（基于内存向量矩阵缓存 · 本地库 ${state.enrolledCount} 条）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -695,6 +809,101 @@ fun ScanScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun MultiFaceArOverlay(
+    faces: List<LiveFaceOverlayItem>,
+    isCheckInMode: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = LocalExtendedColors.current
+    val onTagColor = MaterialTheme.colorScheme.onPrimary
+
+    BoxWithConstraints(modifier = modifier) {
+        val viewW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 3.dp.toPx()
+            for (face in faces) {
+                val frameW = face.frameWidth.coerceAtLeast(1).toFloat()
+                val frameH = face.frameHeight.coerceAtLeast(1).toFloat()
+                val scale = maxOf(size.width / frameW, size.height / frameH)
+                val offsetX = (size.width - frameW * scale) / 2f
+                val offsetY = (size.height - frameH * scale) / 2f
+
+                val left = (face.box.left * frameW * scale + offsetX).coerceIn(0f, size.width)
+                val top = (face.box.top * frameH * scale + offsetY).coerceIn(0f, size.height)
+                val right = (face.box.right * frameW * scale + offsetX).coerceIn(0f, size.width)
+                val bottom = (face.box.bottom * frameH * scale + offsetY).coerceIn(0f, size.height)
+
+                val matched = face.match?.personName != null && face.match.conclusion != Conclusion.DIFFERENT
+                val accent = if (matched) extendedColors.highMatch else extendedColors.possibleMatch
+
+                val boxW = (right - left).coerceAtLeast(24f)
+                val boxH = (bottom - top).coerceAtLeast(24f)
+                val cornerLen = (minOf(boxW, boxH) * 0.22f).coerceIn(16.dp.toPx(), 36.dp.toPx())
+
+                drawLine(accent, Offset(left, top + cornerLen), Offset(left, top), strokePx, StrokeCap.Round)
+                drawLine(accent, Offset(left, top), Offset(left + cornerLen, top), strokePx, StrokeCap.Round)
+                drawLine(accent, Offset(right - cornerLen, top), Offset(right, top), strokePx, StrokeCap.Round)
+                drawLine(accent, Offset(right, top), Offset(right, top + cornerLen), strokePx, StrokeCap.Round)
+                drawLine(accent, Offset(left, bottom - cornerLen), Offset(left, bottom), strokePx, StrokeCap.Round)
+                drawLine(accent, Offset(left, bottom), Offset(left + cornerLen, bottom), strokePx, StrokeCap.Round)
+                drawLine(accent, Offset(right - cornerLen, bottom), Offset(right, bottom), strokePx, StrokeCap.Round)
+                drawLine(accent, Offset(right, bottom), Offset(right, bottom - cornerLen), strokePx, StrokeCap.Round)
+            }
+        }
+
+        faces.forEach { face ->
+            val frameW = face.frameWidth.coerceAtLeast(1).toFloat()
+            val frameH = face.frameHeight.coerceAtLeast(1).toFloat()
+            val scale = maxOf(viewW / frameW, viewH / frameH)
+            val offsetX = (viewW - frameW * scale) / 2f
+            val offsetY = (viewH - frameH * scale) / 2f
+
+            val leftPx = (face.box.left * frameW * scale + offsetX).roundToInt()
+                .coerceIn(8, (viewW * 0.68f).roundToInt().coerceAtLeast(8))
+            val topPx = ((face.box.top * frameH * scale + offsetY) - 72f).roundToInt()
+                .coerceAtLeast(120)
+
+            val match = face.match
+            val isMatched = match?.personName != null && match.conclusion != Conclusion.DIFFERENT
+            val pillBg = if (isMatched) extendedColors.highMatch else extendedColors.possibleMatch
+            val label = when {
+                isMatched && isCheckInMode && match.isCheckedInCooldown ->
+                    "${match.personName} · 已签到 ✓"
+                isMatched ->
+                    "${match.personName} ${String.format(Locale.US, "%.0f%%", match.similarity)}"
+                match != null -> "未知人员"
+                else -> "识别中…"
+            }
+
+            Surface(
+                color = pillBg.copy(alpha = 0.92f),
+                contentColor = onTagColor,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.offset { IntOffset(leftPx, topPx) }
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun playCheckInToneSafely() {
+    try {
+        val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75)
+        tone.startTone(ToneGenerator.TONE_PROP_ACK, 130)
+    } catch (_: Exception) {
     }
 }
 

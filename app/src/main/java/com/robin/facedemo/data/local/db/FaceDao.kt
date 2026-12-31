@@ -85,6 +85,12 @@ interface FaceDao {
     @Query("DELETE FROM persons WHERE id NOT IN (SELECT DISTINCT person_id FROM face_samples)")
     suspend fun deleteOrphanPersons()
 
+    @Query("SELECT * FROM persons ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getAllPersons(): List<PersonEntity>
+
+    @Query("DELETE FROM persons")
+    suspend fun deleteAllPersons()
+
     @Query("SELECT COUNT(*) FROM face_samples")
     suspend fun countSamples(): Int
 }

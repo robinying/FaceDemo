@@ -13,8 +13,8 @@ android {
         applicationId = "com.robin.facedemo"
         minSdk = 28
         targetSdk = 36
-        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 20300
-        versionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.3.0"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 20400
+        versionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

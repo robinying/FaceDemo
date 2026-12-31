@@ -1,5 +1,6 @@
 package com.robin.facedemo.ui.compare
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,13 +36,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -52,7 +57,9 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -83,6 +90,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -92,6 +100,7 @@ import coil.compose.AsyncImage
 import com.robin.facedemo.domain.model.BatchCompareItem
 import com.robin.facedemo.domain.model.GroupFaceItem
 import com.robin.facedemo.domain.model.GroupPhotoResult
+import com.robin.facedemo.domain.service.BestShotItem
 import com.robin.facedemo.engine.GroupDisplayMode
 import com.robin.facedemo.engine.MaskPreset
 import com.robin.facedemo.engine.MaskStyle
@@ -108,14 +117,27 @@ import kotlin.math.roundToInt
 @Composable
 fun CompareScreen(
     viewModel: CompareViewModel,
+    onOpenHistory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.shareImageEvents.collect { uri ->
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "分享比对报告"))
         }
     }
 
@@ -129,6 +151,14 @@ fun CompareScreen(
                         text = "端侧人脸比对",
                         style = MaterialTheme.typography.titleLarge
                     )
+                },
+                actions = {
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "识别与比对历史"
+                        )
+                    }
                 }
             )
         }
@@ -142,32 +172,34 @@ fun CompareScreen(
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp)
+                    .padding(bottom = 12.dp)
             ) {
-                SegmentedButton(
-                    selected = state.mode == CompareMode.PAIR,
-                    onClick = { viewModel.setMode(CompareMode.PAIR) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                    label = { Text("1 对 1") }
-                )
-                SegmentedButton(
-                    selected = state.mode == CompareMode.BATCH,
-                    onClick = { viewModel.setMode(CompareMode.BATCH) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                    label = { Text("1 对多") }
-                )
-                SegmentedButton(
-                    selected = state.mode == CompareMode.GROUP,
-                    onClick = { viewModel.setMode(CompareMode.GROUP) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                    label = { Text("合照标注") }
-                )
+                CompareMode.entries.forEachIndexed { idx, mode ->
+                    SegmentedButton(
+                        selected = state.mode == mode,
+                        onClick = { viewModel.setMode(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = idx,
+                            count = CompareMode.entries.size
+                        ),
+                        icon = {},
+                        label = {
+                            Text(
+                                text = mode.shortLabel,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    )
+                }
             }
 
             when (state.mode) {
                 CompareMode.PAIR -> PairCompareContent(state = state, viewModel = viewModel)
                 CompareMode.BATCH -> BatchCompareContent(state = state, viewModel = viewModel)
                 CompareMode.GROUP -> GroupPhotoContent(state = state, viewModel = viewModel)
+                CompareMode.BEST_SHOT -> BestShotContent(state = state, viewModel = viewModel)
             }
         }
     }
@@ -299,11 +331,369 @@ private fun PairCompareContent(
                     if (res.warnings.isNotEmpty()) {
                         WarningBanner(warnings = res.warnings)
                     }
+
+                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { viewModel.exportPairReport(shareAfterSave = false) },
+                            enabled = !state.isSavingPairReport,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("保存报告图", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.exportPairReport(shareAfterSave = true) },
+                            enabled = !state.isSavingPairReport,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("分享报告", maxLines = 1)
+                        }
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun BestShotContent(
+    state: CompareUiState,
+    viewModel: CompareViewModel
+) {
+    val context = LocalContext.current
+    val extendedColors = LocalExtendedColors.current
+    val multiPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20)
+    ) { uris -> if (uris.isNotEmpty()) viewModel.setBestShotUris(uris) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            ElevatedCard(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text("连拍合照最佳选片", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "一次挑选 2~20 张连拍合照，自动按全员睁眼率 (50%)、清晰度 (25%)、微笑度 (15%) 与正脸度 (10%) 综合选出最佳一张，并标注闭眼人员。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                multiPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !state.isAnalyzingBestShot,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (state.bestShotUris.isEmpty()) "选择连拍"
+                                else "已选 ${state.bestShotUris.size} 张",
+                                maxLines = 1
+                            )
+                        }
+
+                        Button(
+                            onClick = { viewModel.analyzeBestShots() },
+                            enabled = state.bestShotUris.size >= 2 && !state.isAnalyzingBestShot,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                if (state.isAnalyzingBestShot) {
+                                    "分析中 (${state.bestShotCompleted}/${state.bestShotTotal})"
+                                } else {
+                                    "评选最佳"
+                                },
+                                maxLines = 1
+                            )
+                        }
+
+                        if (state.isAnalyzingBestShot) {
+                            OutlinedButton(
+                                onClick = { viewModel.cancelBestShot() },
+                                modifier = Modifier.height(48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "取消")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.isAnalyzingBestShot && state.bestShotTotal > 0) {
+            item {
+                LinearProgressIndicator(
+                    progress = { state.bestShotCompleted.toFloat() / state.bestShotTotal.toFloat() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                )
+            }
+        }
+
+        state.bestShotError?.let { err ->
+            item { ErrorCard(message = err) }
+        }
+
+        val champion = state.bestShotItems.firstOrNull { it.isSuccess }
+        if (champion != null) {
+            item {
+                ElevatedCard(
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = extendedColors.highMatchContainer,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = extendedColors.highMatch,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "最佳推荐 Top 1",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = extendedColors.highMatch
+                                    )
+                                }
+                            }
+                            Text(
+                                text = String.format(Locale.US, "综合 %.1f 分", champion.totalScore),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = extendedColors.highMatch
+                            )
+                        }
+
+                        AsyncImage(
+                            model = Uri.parse(champion.uriString),
+                            contentDescription = champion.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1.4f)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+
+                        Text(
+                            text = if (champion.closedEyeLabels.isEmpty()) {
+                                "全员睁眼 ✓ · 共 ${champion.faceCount} 人 · 平均微笑 ${(champion.avgSmile * 100).roundToInt()}% · 清晰度 ${champion.avgSharpness.roundToInt()}"
+                            } else {
+                                "闭眼提醒：${champion.closedEyeLabels.joinToString("、")} · 共 ${champion.faceCount} 人"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (champion.closedEyeLabels.isEmpty()) {
+                                extendedColors.highMatch
+                            } else {
+                                extendedColors.possibleMatch
+                            }
+                        )
+
+                        FilledTonalButton(
+                            onClick = {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "image/*"
+                                    putExtra(Intent.EXTRA_STREAM, Uri.parse(champion.uriString))
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "分享最佳合照"))
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("分享最佳原图")
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "全部连拍评分排行（${state.bestShotItems.size} 张）",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+
+            itemsIndexed(state.bestShotItems, key = { idx, item -> "${idx}_${item.uriString}" }) { idx, item ->
+                BestShotRankRow(rank = idx + 1, item = item)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BestShotRankRow(
+    rank: Int,
+    item: BestShotItem
+) {
+    val extendedColors = LocalExtendedColors.current
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (item.isSuccess && rank == 1) extendedColors.highMatchContainer
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (item.isSuccess) "$rank" else "!",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (item.isSuccess && rank == 1) extendedColors.highMatch
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AsyncImage(
+                model = Uri.parse(item.uriString),
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = item.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (item.isSuccess) {
+                        Text(
+                            text = String.format(Locale.US, "%.1f 分", item.totalScore),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (rank == 1) extendedColors.highMatch else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (item.isSuccess) {
+                    Text(
+                        text = if (item.closedEyeLabels.isEmpty()) {
+                            "全员睁眼 ✓ · ${item.faceCount} 人 · 微笑 ${(item.avgSmile * 100).roundToInt()}% · 清晰 ${item.avgSharpness.roundToInt()}"
+                        } else {
+                            "闭眼：${item.closedEyeLabels.joinToString("、")} · 睁眼率 ${(item.eyeOpenRatio * 100).roundToInt()}%"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (item.closedEyeLabels.isEmpty()) {
+                            extendedColors.highMatch
+                        } else {
+                            extendedColors.possibleMatch
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = item.error ?: "分析失败",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -23,7 +23,8 @@ import kotlin.coroutines.coroutineContext
 
 class FaceCompareService(
     private val engine: FaceEngine,
-    private val defaultConfig: CompareConfig = CompareConfig()
+    private val defaultConfig: CompareConfig = CompareConfig(),
+    private val indexCache: EmbeddingIndexCache = EmbeddingIndexCache()
 ) {
 
     companion object {
@@ -243,7 +244,8 @@ class FaceCompareService(
     }
 
     /**
-     * 按 personId 聚合多样本，计算 0.6 × Centroid + 0.4 × Nearest 混合距离并返回 Top-K 人物候选。
+     * 通过内存连续向量矩阵缓存（EmbeddingIndexCache）按 personId 聚合多样本，
+     * 计算 0.6 × Centroid + 0.4 × Nearest 混合距离并返回 Top-K 人物候选。
      */
     internal fun rankPersonCandidates(
         probe: FloatArray,
@@ -252,57 +254,16 @@ class FaceCompareService(
         topK: Int = DEFAULT_TOP_K
     ): List<PersonMatchCandidate> {
         if (library.isEmpty() || topK <= 0) return emptyList()
+        val snapshot = indexCache.snapshotFor(library, expectedDim = probe.size)
+        return snapshot.rankTopCandidates(probe, config, topK)
+    }
 
-        val byPerson = library
-            .filter { face ->
-                val emb = face.embedding
-                emb != null && emb.size == probe.size
-            }
-            .groupBy { it.personId }
-
-        if (byPerson.isEmpty()) return emptyList()
-
-        val candidates = ArrayList<PersonMatchCandidate>(byPerson.size)
-        for ((personId, samples) in byPerson) {
-            val embeddings = samples.mapNotNull { it.embedding }
-            if (embeddings.isEmpty()) continue
-
-            val centroid = Scoring.computeCentroid(embeddings)
-            val centroidDistance = Scoring.cosineDistance(probe, centroid)
-
-            var nearestDistance = Float.MAX_VALUE
-            var nearestFace = samples.first()
-            for (sample in samples) {
-                val emb = sample.embedding ?: continue
-                val d = Scoring.cosineDistance(probe, emb)
-                if (d < nearestDistance) {
-                    nearestDistance = d
-                    nearestFace = sample
-                }
-            }
-
-            val hybridDistance = Scoring.hybridPersonDistance(centroidDistance, nearestDistance)
-            val similarity = Scoring.calculateSimilarity(hybridDistance, config.threshold, config.steepness)
-            val conclusion = Scoring.classifyConclusion(similarity, config)
-            val representative = samples.firstOrNull { it.isCover } ?: nearestFace
-
-            candidates.add(
-                PersonMatchCandidate(
-                    personId = personId,
-                    personName = representative.name,
-                    representativeFace = representative,
-                    sampleCount = samples.size,
-                    distance = hybridDistance,
-                    centroidDistance = centroidDistance,
-                    nearestDistance = nearestDistance,
-                    similarity = similarity,
-                    conclusion = conclusion
-                )
-            )
-        }
-
-        return candidates
-            .sortedBy { it.distance }
-            .take(topK)
+    fun rankPersonCandidates(
+        probe: FloatArray,
+        snapshot: IndexedFaceSnapshot,
+        config: CompareConfig = defaultConfig,
+        topK: Int = DEFAULT_TOP_K
+    ): List<PersonMatchCandidate> {
+        return snapshot.rankTopCandidates(probe, config, topK)
     }
 }

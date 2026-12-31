@@ -12,9 +12,18 @@ import com.robin.facedemo.domain.model.CompareResult
 import com.robin.facedemo.domain.model.Conclusion
 import com.robin.facedemo.domain.model.GroupFaceItem
 import com.robin.facedemo.domain.model.GroupPhotoResult
+import com.robin.facedemo.domain.model.HistoryType
+import com.robin.facedemo.domain.model.RecognitionHistoryItem
 import com.robin.facedemo.domain.repository.FaceRepository
+import com.robin.facedemo.domain.repository.HistoryRepository
+import com.robin.facedemo.domain.service.BestShotItem
+import com.robin.facedemo.domain.service.BestShotScorer
+import com.robin.facedemo.domain.service.EmbeddingIndexCache
 import com.robin.facedemo.domain.service.FaceCompareService
 import com.robin.facedemo.domain.service.Scoring
+import com.robin.facedemo.domain.service.ShotFaceMetric
+import com.robin.facedemo.engine.CompareReportExporter
+import com.robin.facedemo.engine.FaceEngine
 import com.robin.facedemo.engine.GroupDisplayMode
 import com.robin.facedemo.engine.GroupPhotoExporter
 import com.robin.facedemo.engine.GroupPhotoMasker
@@ -25,6 +34,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,8 +43,14 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
-enum class CompareMode { PAIR, BATCH, GROUP }
+enum class CompareMode(val shortLabel: String) {
+    PAIR("1对1"),
+    BATCH("1对多"),
+    GROUP("合照"),
+    BEST_SHOT("选片")
+}
 
 data class CompareUiState(
     val mode: CompareMode = CompareMode.PAIR,
@@ -42,6 +58,7 @@ data class CompareUiState(
     val sourceUri: Uri? = null,
     val targetUri: Uri? = null,
     val isComparingPair: Boolean = false,
+    val isSavingPairReport: Boolean = false,
     val pairResult: CompareResult? = null,
     val pairError: String? = null,
     // 1vN
@@ -62,13 +79,23 @@ data class CompareUiState(
     val maskStyle: MaskStyle = MaskStyle.BLUR,
     val maskedFaceIndices: Set<Int> = emptySet(),
     val maskedPreviewBitmap: Bitmap? = null,
-    val isRenderingMaskPreview: Boolean = false
+    val isRenderingMaskPreview: Boolean = false,
+    // Best-Shot Burst Picker
+    val bestShotUris: List<Uri> = emptyList(),
+    val isAnalyzingBestShot: Boolean = false,
+    val bestShotCompleted: Int = 0,
+    val bestShotTotal: Int = 0,
+    val bestShotItems: List<BestShotItem> = emptyList(),
+    val bestShotError: String? = null
 )
 
 class CompareViewModel(
     private val appContext: Context,
     private val compareService: FaceCompareService,
+    private val faceEngine: FaceEngine,
     private val faceRepository: FaceRepository,
+    private val historyRepository: HistoryRepository,
+    private val indexCache: EmbeddingIndexCache,
     private val settingsStore: AppSettingsStore,
     private val displayNameResolver: UriDisplayNameResolver
 ) : ViewModel() {
@@ -79,7 +106,11 @@ class CompareViewModel(
     private val _events = Channel<String>(Channel.BUFFERED)
     val events: Flow<String> = _events.receiveAsFlow()
 
+    private val _shareImageEvents = Channel<Uri>(Channel.BUFFERED)
+    val shareImageEvents: Flow<Uri> = _shareImageEvents.receiveAsFlow()
+
     private var batchJob: Job? = null
+    private var bestShotJob: Job? = null
     private var maskPreviewJob: Job? = null
     private var cachedGroupPreviewUri: Uri? = null
     private var cachedGroupPreviewBase: Bitmap? = null
@@ -108,6 +139,15 @@ class CompareViewModel(
                 val config = settingsStore.current.toCompareConfig()
                 val result = compareService.comparePair(src, dst, config = config)
                 _uiState.update { it.copy(isComparingPair = false, pairResult = result) }
+                recordHistorySafely(
+                    RecognitionHistoryItem(
+                        type = HistoryType.PAIR,
+                        similarity = result.similarity,
+                        distance = result.distance,
+                        threshold = config.threshold,
+                        summary = "1对1比对：${result.conclusion.label}"
+                    )
+                )
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -115,6 +155,35 @@ class CompareViewModel(
                         pairError = e.message ?: "比对失败，请重试"
                     )
                 }
+            }
+        }
+    }
+
+    fun exportPairReport(shareAfterSave: Boolean) {
+        val state = _uiState.value
+        val src = state.sourceUri ?: return
+        val dst = state.targetUri ?: return
+        val res = state.pairResult ?: return
+        if (state.isSavingPairReport) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingPairReport = true) }
+            try {
+                val savedUri = CompareReportExporter.savePairReportToGallery(
+                    context = appContext,
+                    sourceUri = src,
+                    targetUri = dst,
+                    result = res
+                )
+                _uiState.update { it.copy(isSavingPairReport = false) }
+                if (shareAfterSave) {
+                    _shareImageEvents.trySend(savedUri)
+                } else {
+                    _events.trySend("已保存比对报告长图到相册（Pictures/FaceDemo）")
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSavingPairReport = false) }
+                _events.trySend("报告生成失败: ${e.message}")
             }
         }
     }
@@ -166,6 +235,18 @@ class CompareViewModel(
                 _uiState.update {
                     it.copy(isComparingBatch = false, batchResult = result)
                 }
+                val top = result.items.firstOrNull { it.isSuccess }
+                val okCount = result.items.count { it.isSuccess }
+                recordHistorySafely(
+                    RecognitionHistoryItem(
+                        type = HistoryType.BATCH,
+                        personName = top?.displayName,
+                        similarity = top?.similarity,
+                        distance = top?.distance,
+                        threshold = config.threshold,
+                        summary = "1对多批量比对：成功 $okCount/${result.items.size} 张"
+                    )
+                )
             } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(isComparingBatch = false, batchError = "已取消批量比对")
@@ -233,6 +314,15 @@ class CompareViewModel(
                         maskedFaceIndices = defaultMasked
                     )
                 }
+                val matchedNames = result.faces.mapNotNull { it.matchedFace?.name }.distinct()
+                recordHistorySafely(
+                    RecognitionHistoryItem(
+                        type = HistoryType.GROUP,
+                        personName = matchedNames.take(3).joinToString("、").takeIf { it.isNotEmpty() },
+                        threshold = config.threshold,
+                        summary = "合照标注：识别 ${result.faces.count { it.matchedFace != null }}/${result.faces.size} 人"
+                    )
+                )
                 if (_uiState.value.groupDisplayMode == GroupDisplayMode.MASK) {
                     refreshMaskPreview()
                 }
@@ -290,9 +380,6 @@ class CompareViewModel(
         }
     }
 
-    /**
-     * 将合照中检测到的未知人脸一键录入 Room 人脸库，立即刷新标注并自动取消已入库人员的打码。
-     */
     fun quickEnrollGroupFace(item: GroupFaceItem, personName: String) {
         val trimmed = personName.trim()
         val aligned = item.alignedBitmap
@@ -387,6 +474,100 @@ class CompareViewModel(
         }
     }
 
+    // --- A4: Best-Shot Burst Picker ---
+
+    fun setBestShotUris(uris: List<Uri>) {
+        _uiState.update {
+            it.copy(
+                bestShotUris = uris,
+                bestShotItems = emptyList(),
+                bestShotError = null
+            )
+        }
+    }
+
+    fun analyzeBestShots() {
+        val uris = _uiState.value.bestShotUris
+        if (uris.size < 2 || _uiState.value.isAnalyzingBestShot) return
+
+        bestShotJob?.cancel()
+        bestShotJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAnalyzingBestShot = true,
+                    bestShotCompleted = 0,
+                    bestShotTotal = uris.size,
+                    bestShotItems = emptyList(),
+                    bestShotError = null
+                )
+            }
+            try {
+                val config = settingsStore.current.toCompareConfig()
+                val enrolled = faceRepository.getAllFaces()
+                val snapshot = indexCache.update(enrolled)
+                val scored = ArrayList<BestShotItem>(uris.size)
+
+                for ((idx, uri) in uris.withIndex()) {
+                    coroutineContext.ensureActive()
+                    val displayName = displayNameResolver.resolve(uri) ?: "连拍 ${idx + 1}"
+                    val item = try {
+                        val extractedFaces = faceEngine.extractShotMetricsFromUri(uri)
+                        val metrics = extractedFaces.map { f ->
+                            val matchedName = if (!snapshot.isEmpty) {
+                                val top = snapshot.rankTopCandidates(f.encoding, config, topK = 1).firstOrNull()
+                                if (top != null && top.conclusion != Conclusion.DIFFERENT) top.personName else null
+                            } else null
+
+                            ShotFaceMetric(
+                                index = f.index,
+                                displayLabel = matchedName ?: "#${f.index}",
+                                leftEyeOpenProb = f.leftEyeOpenProb,
+                                rightEyeOpenProb = f.rightEyeOpenProb,
+                                smilingProb = f.smilingProb,
+                                pose = f.pose,
+                                sharpnessScore = f.sharpnessScore
+                            )
+                        }
+                        BestShotScorer.scorePhoto(uri.toString(), displayName, metrics)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        BestShotItem(
+                            uriString = uri.toString(),
+                            displayName = displayName,
+                            error = e.message ?: "未检测到人脸"
+                        )
+                    }
+                    scored.add(item)
+                    _uiState.update { it.copy(bestShotCompleted = idx + 1) }
+                }
+
+                val ranked = BestShotScorer.rankPhotos(scored)
+                _uiState.update {
+                    it.copy(
+                        isAnalyzingBestShot = false,
+                        bestShotItems = ranked
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(isAnalyzingBestShot = false, bestShotError = "已取消最佳选片")
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAnalyzingBestShot = false,
+                        bestShotError = e.message ?: "选片分析失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelBestShot() {
+        bestShotJob?.cancel()
+    }
+
     private fun refreshMaskPreview() {
         val state = _uiState.value
         val uri = state.groupPhotoUri ?: return
@@ -414,11 +595,17 @@ class CompareViewModel(
                     )
                 }
             } catch (_: CancellationException) {
-                // Superseded by newer selection
             } catch (e: Exception) {
                 _uiState.update { it.copy(isRenderingMaskPreview = false) }
                 _events.trySend("打码预览生成失败: ${e.message}")
             }
+        }
+    }
+
+    private suspend fun recordHistorySafely(item: RecognitionHistoryItem) {
+        try {
+            historyRepository.record(item)
+        } catch (_: Exception) {
         }
     }
 
@@ -448,6 +635,8 @@ class CompareViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        batchJob?.cancel()
+        bestShotJob?.cancel()
         maskPreviewJob?.cancel()
         recycleGroupBitmaps(_uiState.value.groupResult)
         clearCachedPreviewBase()

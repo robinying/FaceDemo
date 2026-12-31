@@ -30,6 +30,8 @@ import androidx.navigation.navArgument
 import com.robin.facedemo.FaceDemoApplication
 import com.robin.facedemo.ui.compare.CompareScreen
 import com.robin.facedemo.ui.compare.CompareViewModel
+import com.robin.facedemo.ui.history.HistoryScreen
+import com.robin.facedemo.ui.history.HistoryViewModel
 import com.robin.facedemo.ui.list.FaceLibraryScreen
 import com.robin.facedemo.ui.list.FaceListViewModel
 import com.robin.facedemo.ui.list.PersonDetailScreen
@@ -52,6 +54,7 @@ enum class TopLevelDestination(
 }
 
 private const val ROUTE_PERSON_DETAIL = "library/person/{personId}"
+private const val ROUTE_HISTORY = "history"
 
 @Composable
 fun FaceDemoApp() {
@@ -63,7 +66,6 @@ fun FaceDemoApp() {
     val factory = container.viewModelFactory
     val isLibraryLocked by container.privacyLockManager.isLibraryLocked.collectAsStateWithLifecycle()
 
-    // Shared library ViewModel between FaceLibraryScreen and PersonDetailScreen
     val libraryViewModel: FaceListViewModel = viewModel(factory = factory)
 
     val requestUnlock: () -> Unit = {
@@ -71,8 +73,8 @@ fun FaceDemoApp() {
         if (activity != null) {
             BiometricAuthHelper.authenticate(
                 activity = activity,
-                title = "解锁本地人脸库",
-                subtitle = "请验证指纹、人脸或系统锁屏密码以访问人脸数据",
+                title = "解锁本地隐私数据",
+                subtitle = "请验证指纹、人脸或系统锁屏密码以访问人脸库与历史记录",
                 onSuccess = { container.privacyLockManager.markUnlocked() },
                 onError = { msg ->
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -81,7 +83,14 @@ fun FaceDemoApp() {
         }
     }
 
-    val showBottomBar = currentDestination?.route?.startsWith("library/person/") != true
+    val openHistory: () -> Unit = {
+        navController.navigate(ROUTE_HISTORY) {
+            launchSingleTop = true
+        }
+    }
+
+    val currentRoute = currentDestination?.route
+    val showBottomBar = currentRoute != ROUTE_HISTORY && currentRoute?.startsWith("library/person/") != true
 
     Scaffold(
         bottomBar = {
@@ -115,11 +124,17 @@ fun FaceDemoApp() {
         ) {
             composable(TopLevelDestination.COMPARE.route) {
                 val vm: CompareViewModel = viewModel(factory = factory)
-                CompareScreen(viewModel = vm)
+                CompareScreen(
+                    viewModel = vm,
+                    onOpenHistory = openHistory
+                )
             }
             composable(TopLevelDestination.SCAN.route) {
                 val vm: FaceScanViewModel = viewModel(factory = factory)
-                ScanScreen(viewModel = vm)
+                ScanScreen(
+                    viewModel = vm,
+                    onOpenHistory = openHistory
+                )
             }
             composable(TopLevelDestination.LIBRARY.route) {
                 FaceLibraryScreen(
@@ -146,7 +161,19 @@ fun FaceDemoApp() {
             }
             composable(TopLevelDestination.SETTINGS.route) {
                 val vm: SettingsViewModel = viewModel(factory = factory)
-                SettingsScreen(viewModel = vm)
+                SettingsScreen(
+                    viewModel = vm,
+                    onOpenHistory = openHistory
+                )
+            }
+            composable(ROUTE_HISTORY) {
+                val vm: HistoryViewModel = viewModel(factory = factory)
+                HistoryScreen(
+                    viewModel = vm,
+                    isLocked = isLibraryLocked,
+                    onUnlockRequested = requestUnlock,
+                    onNavigateBack = { navController.popBackStack() }
+                )
             }
         }
     }

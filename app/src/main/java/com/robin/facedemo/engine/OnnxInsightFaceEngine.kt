@@ -221,6 +221,58 @@ class OnnxInsightFaceEngine(
             }
         }
 
+    override suspend fun observeMultiLiveFrame(
+        bitmap: Bitmap,
+        maxFaces: Int
+    ): LiveMultiFrameObservation = withContext(Dispatchers.Default) {
+        val tracked = detector.detectAllFacesLive(bitmap, maxFaces)
+        LiveMultiFrameObservation(
+            frameWidth = bitmap.width.coerceAtLeast(1),
+            frameHeight = bitmap.height.coerceAtLeast(1),
+            faces = tracked
+        )
+    }
+
+    override suspend fun extractEmbeddingForDetectedFace(
+        bitmap: Bitmap,
+        detected: DetectedFaceInfo
+    ): FloatArray = withContext(Dispatchers.Default) {
+        val aligned = FaceAligner.alignFace(bitmap, detected)
+        try {
+            runInference(aligned)
+        } finally {
+            aligned.recycle()
+        }
+    }
+
+    override suspend fun extractShotMetricsFromUri(uri: Uri): List<ShotFaceExtraction> =
+        withContext(Dispatchers.Default) {
+            val decoded = ImageDecoder.decodeUri(context, uri)
+            try {
+                val faces = detector.detectAllFaces(decoded)
+                faces.mapIndexed { idx, detected ->
+                    val aligned = FaceAligner.alignFace(decoded, detected)
+                    try {
+                        val emb = runInference(aligned)
+                        val quality = FaceQualityEvaluator.evaluate(aligned, detected)
+                        ShotFaceExtraction(
+                            index = idx + 1,
+                            encoding = emb,
+                            leftEyeOpenProb = detected.leftEyeOpenProb,
+                            rightEyeOpenProb = detected.rightEyeOpenProb,
+                            smilingProb = detected.smilingProb,
+                            pose = detected.pose,
+                            sharpnessScore = quality.sharpnessScore
+                        )
+                    } finally {
+                        aligned.recycle()
+                    }
+                }
+            } finally {
+                decoded.recycle()
+            }
+        }
+
     internal suspend fun runInference(aligned112: Bitmap): FloatArray {
         val (env, session) = getOrCreateSession()
         val inputName = session.inputNames.firstOrNull()
